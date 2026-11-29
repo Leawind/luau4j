@@ -160,8 +160,8 @@ jobs:
       - name: Read the release metadata
         run: ./gradlew --quiet writeReleaseMetadata
 
-      - name: Build universal release JAR
-        run: ./gradlew :mod:verifyUniversalJar :mod:sourcesJar :mod:javadocJar :core:sourcesJar :core:javadocJar -PprebuiltNativesDir=prebuilt-natives
+      - name: Build release JAR
+        run: ./gradlew :mod:verifyUniversalJar :mod:sourcesJar :mod:javadocJar -PprebuiltNativesDir=prebuilt-natives
 
       - name: Publish to Modrinth and CurseForge
         if: github.event_name == 'push'
@@ -170,19 +170,21 @@ jobs:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
         run: ./gradlew :mod:modrinth :mod:publishCurseForge -PprebuiltNativesDir=prebuilt-natives
 
+      # Only the mod JAR goes here: it is the one file a player downloads by hand. The sources and
+      # the javadoc reach an IDE through Maven Central and the Modrinth Maven.
       - name: Publish GitHub release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          version="$(sed -n 's/^version=//p' build/release/outputs.properties)"
           prerelease="$(sed -n 's/^github_prerelease=//p' build/release/outputs.properties)"
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file build/release/changelog.md \
             --prerelease="${prerelease}" \
-            mod/build/libs/*-universal.jar mod/build/libs/*-sources.jar mod/build/libs/*-javadoc.jar \
-            core/build/libs/*-sources.jar core/build/libs/*-javadoc.jar
+            "mod/build/libs/luau-${version}.jar"
 
   publish:
     name: Publish to Maven Central

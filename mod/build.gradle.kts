@@ -29,10 +29,11 @@ val luauVersion = providers.gradleProperty("luau.version").get()
 val luauCommit = providers.gradleProperty("luau.commit").get()
 val jniAbiVersion = providers.gradleProperty("luau.jniAbiVersion").get()
 
-// The in-game mod id stays `luau`; the artifact name carries the suffix so the library keeps the
-// plain name it publishes under.
+// The mod and the library share the archive name: the repository they come from tells them apart,
+// Maven Central for the library and Modrinth for the mod, and a file dropped into `mods` should be
+// called what the mod is called.
 base {
-    archivesName = "${rootProject.name}-mod"
+    archivesName = rootProject.name
 }
 
 java {
@@ -130,8 +131,11 @@ val coreSourcesJar = project(":core").tasks.named<Jar>("sourcesJar")
 val coreJavadocJar = project(":core").tasks.named<Jar>("javadocJar")
 val coreVerifyUniversalJar = project(":core").tasks.named("verifyUniversalJar")
 
+// The JAR of a plain local build carries the native library of the build platform only, so it
+// stays apart from [universalJar], which is the file a release ships.
 tasks.jar {
     dependsOn(coreJar)
+    archiveClassifier = "local"
     // The artifact merges the core JAR with this module's own resources, so an overlapping path
     // would silently end up in the archive twice and the loader would see whichever came first.
     duplicatesStrategy = DuplicatesStrategy.FAIL
@@ -153,13 +157,13 @@ tasks.jar {
 
 /**
  * The loader-visible artifact: the library's universal JAR, which already carries every native
- * platform, with the loader metadata of this module on top of it.
+ * platform, with the loader metadata of this module on top of it. It is the plain archive of this
+ * module, so a player finds it as `luau-<version>.jar`.
  */
 val universalJar by tasks.registering(Jar::class) {
     group = "build"
     description = "Builds the release JAR with every native platform and the loader metadata."
     dependsOn(coreUniversalJar)
-    archiveClassifier = "universal"
     duplicatesStrategy = DuplicatesStrategy.FAIL
 
     from(coreUniversalJar.flatMap { it.archiveFile }.map { zipTree(it) }) {
@@ -180,7 +184,7 @@ val universalJar by tasks.registering(Jar::class) {
 
 /**
  * The library's sources, repackaged under the mod's name. Nothing is generated here: the files come
- * from the core JAR, so a reader gets the sources of exactly the classes the universal JAR carries.
+ * from the core JAR, so a reader gets the sources of exactly the classes the release JAR carries.
  * The base name and the version come from `base.archivesName` and the project version, like
  * [universalJar], so the files of one release share their prefix.
  */
@@ -188,7 +192,7 @@ val sourcesJar by tasks.registering(Jar::class) {
     group = "build"
     description = "Packages the library sources under the mod's artifact name."
     dependsOn(coreSourcesJar)
-    archiveClassifier = "universal-sources"
+    archiveClassifier = "sources"
     duplicatesStrategy = DuplicatesStrategy.FAIL
 
     from(coreSourcesJar.flatMap { it.archiveFile }.map { zipTree(it) }) {
@@ -199,13 +203,13 @@ val sourcesJar by tasks.registering(Jar::class) {
 /**
  * The library's documentation, repackaged under the mod's name. Javadoc is not run again: the core
  * task builds it with -Xdoclint:all -Werror, and its output is the documentation of the classes the
- * universal JAR carries.
+ * release JAR carries.
  */
 val javadocJar by tasks.registering(Jar::class) {
     group = "build"
     description = "Packages the library documentation under the mod's artifact name."
     dependsOn(coreJavadocJar)
-    archiveClassifier = "universal-javadoc"
+    archiveClassifier = "javadoc"
     duplicatesStrategy = DuplicatesStrategy.FAIL
 
     from(coreJavadocJar.flatMap { it.archiveFile }.map { zipTree(it) }) {
