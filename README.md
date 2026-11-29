@@ -6,11 +6,17 @@
 
 # Luau
 
-A sandboxed [Luau](https://luau.org/) runtime for the JVM. Every invocation runs under explicit resource limits.
+A sandboxed [Luau](https://luau.org/) runtime for the JVM.
+Every invocation runs under explicit resource limits.
 
-It targets Java 17 and has no dependencies. Native Luau libraries are bundled inside the jar for every supported platform; nothing is downloaded at run time. It is also published as a Minecraft mod.
+It targets Java 17 and has no dependencies.
+Native Luau libraries for every supported platform are bundled inside the jar.
+Nothing is downloaded at run time.
+It is also published as a Minecraft mod, for mods that would rather not bundle it.
 
-## Installation
+## Get Started
+
+A Java project takes the library from Maven Central:
 
 ```kotlin
 repositories {
@@ -22,9 +28,23 @@ dependencies {
 }
 ```
 
-`<version>` is a [release](https://github.com/Leawind/luau/releases) number. The jar carries the native library for Windows x86_64, Linux x86_64 and aarch64, and macOS x86_64 and aarch64; musl Linux, Windows ARM64 and Android are not supported.
+A Minecraft mod takes the same library as a mod from Modrinth, so that it is loaded in the development environment and the player does not have to install it by hand:
 
-Inside Minecraft, the same jar goes into the `mods` folder and other mods can depend on it by the mod id `luau`.
+```kotlin
+repositories {
+    maven("https://api.modrinth.com/maven")
+}
+
+dependencies {
+    modImplementation("maven.modrinth:luau:<version>")
+}
+```
+
+`<version>` is a [release](https://github.com/Leawind/luau/releases) number.
+The jar carries the native library for Windows x86_64, Linux x86_64 and aarch64, and macOS x86_64 and aarch64.
+musl Linux, Windows ARM64 and Android are not supported.
+
+Players who only want a mod that needs luau drop the file from Modrinth into the `mods` folder.
 
 ## Example
 
@@ -47,10 +67,13 @@ try (var chunk = compilation.chunk().orElseThrow();
 }
 ```
 
-The root module must return a table. `initialize()` runs its top-level code once and keeps that table; `invokeExport(name, arguments)` calls a function from it.
+The root module must return a table. `initialize()` runs its top-level code once and keeps that table.
+`invokeExport(name, arguments)` then calls a function from it.
 
-Scripts reach Java code only through a `HostModule` the host grants. Every type and member is documented in the javadoc that ships with the release.
+Scripts reach Java code only through a `HostModule` the host grants.
+Every type and member is documented in the javadoc that ships with the release.
 
 ## Third-party notices
 
-This project embeds and distributes the [Luau](https://github.com/luau-lang/luau) implementation under the MIT License, which is based on the Lua 5.x implementation, also under the MIT License. See [`native/luau/LICENSE.txt`](native/luau/LICENSE.txt) and [`native/luau/lua_LICENSE.txt`](native/luau/lua_LICENSE.txt).
+This project embeds and distributes the [Luau](https://github.com/luau-lang/luau) implementation under the MIT License, which is based on the Lua 5.x implementation, also under the MIT License.
+See [`native/luau/LICENSE.txt`](native/luau/LICENSE.txt) and [`native/luau/lua_LICENSE.txt`](native/luau/lua_LICENSE.txt).
