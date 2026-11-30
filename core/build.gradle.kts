@@ -15,7 +15,7 @@ import org.gradle.plugins.signing.Sign
 plugins {
     `java-library`
     id("com.vanniktech.maven.publish") version "0.37.0"
-    id("com.diffplug.spotless") version "8.12.0"
+    id("com.diffplug.spotless")
 }
 
 group = providers.gradleProperty("luau.group").get()

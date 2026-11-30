@@ -1,5 +1,8 @@
 plugins {
     base
+    // Declared here so both modules share one class loader; applying it with a version in two
+    // sibling projects gives them separate instances of the plugin's shared build service.
+    id("com.diffplug.spotless") version "8.12.0" apply false
 }
 
 /**
