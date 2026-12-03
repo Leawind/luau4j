@@ -210,6 +210,22 @@ public final class ScriptDebugger {
   }
 
   /**
+   * Returns whether the VM stands on a breakpoint instruction while its host hook runs.
+   *
+   * <p>Luau raises a {@link io.github.leawind.luau.v1.api.runtime.HostCallbacks#debugBreak()} hook
+   * from the breakpoint instruction itself, so this method reports {@code true} while that hook
+   * runs. In every other situation, including ordinary execution, a debugger pause, another
+   * debugger callback and an idle instance, there is no breakpoint context and it reports {@code
+   * false}. It never predicts whether execution will stop at a breakpoint later.
+   *
+   * @return {@code true} only while a {@code debugBreak} hook runs
+   * @throws IllegalStateException if the instance is closed or called from another thread
+   */
+  public boolean atBreakpoint() {
+    return instance.debugAtBreakpoint();
+  }
+
+  /**
    * Returns where and why the currently paused invocation stopped.
    *
    * @return the pause state, or empty when no invocation is paused

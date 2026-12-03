@@ -124,6 +124,9 @@ public final class NativeBindings {
   public static native NativeExecutionResult resumeYieldedInstance(
       long handle, NativeValue[] values, HostCallContext hostContext);
 
+  public static native NativeExecutionResult resumeYieldedErrorInstance(
+      long handle, NativeValue errorValue, HostCallContext hostContext);
+
   public static native int gc(long handle, int operation, int data);
 
   public static native void setCompileConstantNil(long constantHandle);
@@ -166,7 +169,11 @@ public final class NativeBindings {
   public static native int debugBreakpoint(
       long handle, long functionHandle, int line, boolean enabled);
 
+  public static native int debugAtBreakpoint(long handle);
+
   public static native void debugSingleStep(long handle, long threadId, boolean enabled);
 
   public static native void debugCallHook(long handle, long threadId, Runnable dispatch);
+
+  public static native NativeFunctionCoverage[] coverage(long handle, byte[] moduleNameUtf8);
 }

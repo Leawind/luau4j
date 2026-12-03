@@ -3,7 +3,9 @@ package io.github.leawind.luau.v1.api;
 import io.github.leawind.luau.internal.jni.NativeBindings;
 import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
+import io.github.leawind.luau.internal.jni.NativeValue;
 import io.github.leawind.luau.internal.jni.NativeValueCodec;
+import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostModule;
@@ -36,9 +38,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * table is reached through {@code invokeExport}, and initializing again is rejected. A failed
  * invocation faults the instance, which then rejects every call until it is reset or closed. A
  * script yield suspends the invocation until {@link #resumeYielded(List)} supplies the values of
- * the yield expression; a debugger pause keeps the invoked coroutine alive until its debugger
- * continues or terminates it. Both a yielded and a paused invocation make the instance reject other
- * calls meanwhile.
+ * the yield expression or {@link #resumeYieldedError(LuauValue)} raises an error there; a debugger
+ * pause keeps the invoked coroutine alive until its debugger continues or terminates it. Both a
+ * yielded and a paused invocation make the instance reject other calls meanwhile.
  *
  * <p>Every invocation runs under the {@link ExecutionBudget} passed to it and reports its own
  * usage. A host that lets initialization and export calls share one allowance accumulates their
@@ -427,6 +429,60 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
+   * Resumes an invocation that the script suspended with {@code coroutine.yield} by raising an
+   * error at the yield expression.
+   *
+   * <p>This is the upstream {@code lua_resumeerror}: the value becomes the error the yield
+   * expression throws. A {@code pcall} that protects the yield catches it and the invocation
+   * continues, while an unprotected yield ends the invocation with {@link
+   * ExecutionResult.RuntimeFailed} carrying the value as its error value. The invocation continues
+   * with the host context, operation and remaining budget it started with; the caller does not
+   * supply them again. Time spent suspended does not count against the runtime budget.
+   *
+   * @param errorValue the value to raise at the yield expression
+   * @return the execution result
+   * @throws IllegalStateException if the instance is closed, faulted, executing, debugger-paused or
+   *     not suspended by a yield
+   * @throws NullPointerException if {@code errorValue} is null
+   */
+  public synchronized ExecutionResult resumeYieldedError(LuauValue errorValue) {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (faulted) {
+      throw new IllegalStateException("Script instance is faulted");
+    }
+    checkNotRunning();
+    Objects.requireNonNull(errorValue, "errorValue");
+    if (pausedOperation != null) {
+      throw new IllegalStateException(
+          "Script instance is paused; use its debugger to resume or terminate");
+    }
+    if (yieldedOperation == null) {
+      throw new IllegalStateException("Script instance is not suspended by a yield");
+    }
+
+    PausedOperation operation = yieldedOperation;
+    HostCallContext hostContext = yieldedHostContext;
+    NativeValue nativeError = NativeValueCodec.toNativeValues(List.of(errorValue))[0];
+    beginInvocation();
+    try {
+      ExecutionResult result =
+          NativeResultDecoder.decodeExecutionResult(
+              NativeBindings.resumeYieldedErrorInstance(nativeHandle, nativeError, hostContext));
+      acceptInvocationResult(result, operation, hostContext);
+      return result;
+    } catch (RuntimeException | Error throwable) {
+      faulted = true;
+      clearYield();
+      throw throwable;
+    } finally {
+      running = false;
+    }
+  }
+
+  /**
    * Returns whether the VM rejected an invocation and now requires a reset.
    *
    * @return {@code true} when every invocation is refused until the instance is reset
@@ -487,6 +543,40 @@ public final class ScriptInstance implements AutoCloseable {
    */
   public synchronized int gc(GcOperation operation) {
     return gc(operation, 0);
+  }
+
+  /**
+   * Returns the line coverage a loaded module recorded, one entry per function.
+   *
+   * <p>This is the upstream {@code lua_getcoverage} walk over the module's root function and every
+   * function nested in it, in the order the VM walks them. Coverage is recorded only when the
+   * program was compiled with a {@link
+   * io.github.leawind.luau.v1.api.compile.CompileOptions#coverageLevel()} greater than 0; with
+   * level 0 the VM emits no coverage instructions, so every hit count is 0.
+   *
+   * <p>The result is a snapshot of what this instance recorded so far. A module that was compiled
+   * into the program but not loaded yet has no coverage and reports an empty list, and so does a
+   * name the program does not contain. Reading the snapshot does not disturb a paused invocation.
+   * Resetting the instance builds a new VM and discards the recorded coverage.
+   *
+   * @param moduleName the logical module name
+   * @return an immutable list of functions, the module's root function first
+   * @throws IllegalStateException if the instance is closed, faulted, executing or called from
+   *     another thread
+   * @throws NullPointerException if {@code moduleName} is null
+   */
+  public synchronized List<FunctionCoverage> coverage(String moduleName) {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (faulted) {
+      throw new IllegalStateException("Script instance is faulted");
+    }
+    checkNotRunning();
+    Objects.requireNonNull(moduleName, "moduleName");
+    return NativeResultDecoder.decodeCoverage(
+        NativeBindings.coverage(nativeHandle, moduleName.getBytes(StandardCharsets.UTF_8)));
   }
 
   /**
@@ -657,6 +747,14 @@ public final class ScriptInstance implements AutoCloseable {
       throw new IllegalStateException("Script instance is closed");
     }
     return nativeHandle;
+  }
+
+  synchronized boolean debugAtBreakpoint() {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    return NativeBindings.debugAtBreakpoint(nativeHandle) != 0;
   }
 
   synchronized int updateBreakpoint(String moduleName, int line, boolean enabled) {
