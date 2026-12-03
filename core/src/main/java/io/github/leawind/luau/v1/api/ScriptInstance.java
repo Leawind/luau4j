@@ -3,6 +3,7 @@ package io.github.leawind.luau.v1.api;
 import io.github.leawind.luau.internal.jni.NativeBindings;
 import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
+import io.github.leawind.luau.internal.jni.NativeValue;
 import io.github.leawind.luau.internal.jni.NativeValueCodec;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
@@ -12,8 +13,10 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -22,7 +25,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * An isolated persistent Luau VM.
  *
  * <p>Mutable globals and required-module caches survive successful calls and are never shared
- * between instances.
+ * between instances. Globals supplied by the {@link
+ * io.github.leawind.luau.v1.api.runtime.InstanceConfig} are part of every VM the instance builds,
+ * and the sandbox freezes the table that holds them.
  *
  * <p>An instance belongs to the thread that created it and rejects calls from any other thread.
  * Before initialization it runs its root chunk with {@code execute}; after it, the stored export
@@ -38,6 +43,8 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
+  private final byte[][] globalNamesUtf8;
+  private final NativeValue[] globalValues;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
   private NativeHostRegistry hostRegistry;
@@ -55,13 +62,24 @@ public final class ScriptInstance implements AutoCloseable {
       byte[][] moduleNamesUtf8,
       byte[][] bytecodes,
       List<HostModule> hostModules,
-      long maxMemoryBytes) {
+      long maxMemoryBytes,
+      Map<String, LuauValue> globals) {
     this.rootModuleNameUtf8 =
         Objects.requireNonNull(rootModuleNameUtf8, "rootModuleNameUtf8").clone();
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
     this.bytecodes = deepClone(bytecodes, "bytecodes");
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     this.maxMemoryBytes = maxMemoryBytes;
+    Objects.requireNonNull(globals, "globals");
+    this.globalNamesUtf8 = new byte[globals.size()][];
+    List<LuauValue> globalValueList = new ArrayList<>(globals.size());
+    int globalIndex = 0;
+    for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+      this.globalNamesUtf8[globalIndex] = entry.getKey().getBytes(StandardCharsets.UTF_8);
+      globalValueList.add(entry.getValue());
+      ++globalIndex;
+    }
+    this.globalValues = NativeValueCodec.toNativeValues(globalValueList);
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
     this.nativeHandle =
@@ -70,6 +88,8 @@ public final class ScriptInstance implements AutoCloseable {
             this.moduleNamesUtf8,
             this.bytecodes,
             this.hostRegistry,
+            this.globalNamesUtf8,
+            this.globalValues,
             maxMemoryBytes);
     this.debugger = new ScriptDebugger(this);
   }
@@ -480,7 +500,13 @@ public final class ScriptInstance implements AutoCloseable {
       NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
       long replacement =
           NativeBindings.createInstance(
-              rootModuleNameUtf8, moduleNamesUtf8, bytecodes, replacementRegistry, maxMemoryBytes);
+              rootModuleNameUtf8,
+              moduleNamesUtf8,
+              bytecodes,
+              replacementRegistry,
+              globalNamesUtf8,
+              globalValues,
+              maxMemoryBytes);
       NativeBindings.closeInstance(nativeHandle);
       nativeHandle = replacement;
       hostRegistry = replacementRegistry;

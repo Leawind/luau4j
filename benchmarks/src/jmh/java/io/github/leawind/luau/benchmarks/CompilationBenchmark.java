@@ -52,6 +52,11 @@ public class CompilationBenchmark {
   @Benchmark
   public NativeCompilationDiagnostic[] typecheck() {
     return NativeBindings.typecheckModules(
-        chunkName, new byte[][] {chunkName}, new byte[][] {source});
+        chunkName,
+        new byte[][] {chunkName},
+        new byte[][] {source},
+        new byte[0][],
+        new byte[0][],
+        new byte[0][]);
   }
 }

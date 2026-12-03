@@ -13,6 +13,8 @@ Changes:
   Scripts call their members and use methods and operators such as addition, length, equality and conversion to text on them.
 - A table a host provides is read-only for the script, and the script cannot hand one back as data.
 - Three-dimensional vectors cross the Java/Luau boundary as `LuauVector`, and scripts can use Luau's native vector arithmetic and equality on them.
+- A script instance can be given globals: the program declares their types when it is compiled, each instance supplies the values, and scripts read them by name.
+  The sandbox freezes the table that holds them, every VM receives its own copy, and resetting the instance restores the values.
 
 ## 0.2.0
 

@@ -25,6 +25,7 @@
 #include "Luau/Error.h"
 #include "Luau/FileResolver.h"
 #include "Luau/Frontend.h"
+#include "Luau/Parser.h"
 #include "Luau/TypeArena.h"
 #include "lua.h"
 #include "lualib.h"
@@ -196,6 +197,7 @@ using LuaStatePtr = std::unique_ptr<lua_State, LuaStateCloser>;
 using BytecodePtr = std::unique_ptr<char, decltype(&std::free)>;
 
 struct NativeScriptInstance;
+struct ValueCodecContext;
 int requireSourceModule(lua_State* state);
 int continueSourceModule(lua_State* state, int status);
 void inheritScriptThread(lua_State* parent, lua_State* child);
@@ -259,12 +261,15 @@ struct NativeScriptInstance
     std::vector<lua_State*> pausedThreads;
     int exportsRef = -1;
     std::unordered_map<jint, MetatableEntry> metatableRefs;
+    std::string creationError;
 
     NativeScriptInstance(
         JNIEnv* env,
         std::string rootModuleName,
         std::unordered_map<std::string, std::string> moduleBytecodes,
         jobject hostRegistry,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalValues,
         size_t maxMemory
     )
         : globalState(nullptr)
@@ -285,21 +290,7 @@ struct NativeScriptInstance
         luaL_openlibs(globalState.get());
         lua_pushcclosurek(globalState.get(), requireSourceModule, "require", 0, continueSourceModule);
         lua_setglobal(globalState.get(), "require");
-        luaL_sandbox(globalState.get());
-        lua_Callbacks* callbacks = lua_callbacks(globalState.get());
-        callbacks->userdata = &context;
-        callbacks->userthread = inheritScriptThread;
-        callbacks->debugbreak = debuggerBreak;
-        callbacks->debugstep = debuggerStep;
-        callbacks->debuginterrupt = debuggerInterrupt;
         lua_setthreaddata(globalState.get(), this);
-
-        thread = lua_newthread(globalState.get());
-        if (thread != nullptr)
-        {
-            luaL_sandboxthread(thread);
-            lua_setthreaddata(thread, this);
-        }
 
         // Java arrays are Lua tables, so their distinction from ordinary tables has to live beside
         // the VM. Weak keys keep the metadata for saved arrays without retaining collected tables.
@@ -311,7 +302,29 @@ struct NativeScriptInstance
         lua_setmetatable(globalState.get(), -2);
         arrayMetadataRef = lua_ref(globalState.get(), -1);
         lua_pop(globalState.get(), 1);
+
+        // Host globals are pushed before the sandbox freezes the global table, so a script reads them
+        // from a table it cannot modify; writing the same name only shadows it in its own thread.
+        if (!pushGlobals(env, globalNamesUtf8, globalValues))
+            return;
+
+        luaL_sandbox(globalState.get());
+        lua_Callbacks* callbacks = lua_callbacks(globalState.get());
+        callbacks->userdata = &context;
+        callbacks->userthread = inheritScriptThread;
+        callbacks->debugbreak = debuggerBreak;
+        callbacks->debugstep = debuggerStep;
+        callbacks->debuginterrupt = debuggerInterrupt;
+
+        thread = lua_newthread(globalState.get());
+        if (thread != nullptr)
+        {
+            luaL_sandboxthread(thread);
+            lua_setthreaddata(thread, this);
+        }
     }
+
+    bool pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8, jobjectArray globalValues);
 
     void rememberArray(lua_State* owner, int index, size_t length)
     {
@@ -356,7 +369,7 @@ struct NativeScriptInstance
 
     bool valid() const
     {
-        return hostRegistry != nullptr && globalState != nullptr && thread != nullptr &&
+        return creationError.empty() && hostRegistry != nullptr && globalState != nullptr && thread != nullptr &&
                moduleBytecodes.find(rootModuleName) != moduleBytecodes.end();
     }
 
@@ -1944,6 +1957,66 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     }
 }
 
+bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8, jobjectArray globalValues)
+{
+    if (globalNamesUtf8 == nullptr && globalValues == nullptr)
+        return true;
+    if (globalNamesUtf8 == nullptr || globalValues == nullptr)
+    {
+        creationError = "Native global names and values must both be present";
+        return false;
+    }
+
+    const jsize count = env->GetArrayLength(globalNamesUtf8);
+    if (env->ExceptionCheck())
+        return false;
+    if (env->GetArrayLength(globalValues) != count)
+    {
+        creationError = "Native global name and value counts must match";
+        return false;
+    }
+
+    ValueCodecContext codec;
+    for (jsize index = 0; index < count; ++index)
+    {
+        auto nameBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(globalNamesUtf8, index));
+        jobject value = env->GetObjectArrayElement(globalValues, index);
+        if (env->ExceptionCheck() || nameBytes == nullptr || value == nullptr)
+        {
+            if (nameBytes != nullptr)
+                env->DeleteLocalRef(nameBytes);
+            if (value != nullptr)
+                env->DeleteLocalRef(value);
+            if (!env->ExceptionCheck())
+                creationError = "Native global entries must not be null";
+            return false;
+        }
+
+        const std::string name = getUtf8Bytes(env, nameBytes);
+        env->DeleteLocalRef(nameBytes);
+        const bool invalidName = name.empty() || !isValidUtf8(name) || name.find('\0') != std::string::npos;
+        if (env->ExceptionCheck() || invalidName || name == "require")
+        {
+            env->DeleteLocalRef(value);
+            if (!env->ExceptionCheck())
+                creationError = name == "require" ? "Global name 'require' is reserved by the runtime"
+                                                  : "Native global names must be non-empty UTF-8 without NUL";
+            return false;
+        }
+
+        if (!pushNativeValue(env, globalState.get(), value, codec, 0))
+        {
+            env->DeleteLocalRef(value);
+            if (!env->ExceptionCheck())
+                creationError = codec.error.empty() ? "Failed to push a Luau global into the VM" : codec.error;
+            return false;
+        }
+        env->DeleteLocalRef(value);
+        lua_setglobal(globalState.get(), name.c_str());
+    }
+    return true;
+}
+
 jobjectArray newNativeValueArray(JNIEnv* env, lua_State* state, int resultCount, ValueCodecContext& context)
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -2921,6 +2994,264 @@ jobject executeChunk(
     finishExecutionSegment(context);
     return finishExecution(env, instance, executionStatus, captureExports);
 }
+struct CompilationDiagnosticData
+{
+    int stage = 1;
+    std::string moduleName;
+    std::string message;
+    int startLine = 0;
+    int startColumn = 0;
+    int endLine = 0;
+    int endColumn = 0;
+};
+
+jobjectArray newCompilationDiagnosticArray(JNIEnv* env, const std::vector<CompilationDiagnosticData>& diagnostics)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(diagnostics.size()), symbols->compilationDiagnostic, nullptr);
+    if (result == nullptr)
+        return nullptr;
+
+    for (size_t index = 0; index < diagnostics.size(); ++index)
+    {
+        jbyteArray moduleName = newByteArray(env, diagnostics[index].moduleName);
+        jbyteArray message = newByteArray(env, diagnostics[index].message);
+        if (moduleName == nullptr || message == nullptr)
+        {
+            if (moduleName != nullptr)
+                env->DeleteLocalRef(moduleName);
+            if (message != nullptr)
+                env->DeleteLocalRef(message);
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+        jobject diagnostic = env->NewObject(
+            symbols->compilationDiagnostic,
+            symbols->compilationDiagnosticConstructor,
+            static_cast<jint>(diagnostics[index].stage),
+            moduleName,
+            message,
+            static_cast<jint>(diagnostics[index].startLine),
+            static_cast<jint>(diagnostics[index].startColumn),
+            static_cast<jint>(diagnostics[index].endLine),
+            static_cast<jint>(diagnostics[index].endColumn)
+        );
+        env->DeleteLocalRef(moduleName);
+        env->DeleteLocalRef(message);
+        if (diagnostic == nullptr)
+        {
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+        env->SetObjectArrayElement(result, static_cast<jsize>(index), diagnostic);
+        env->DeleteLocalRef(diagnostic);
+        if (env->ExceptionCheck())
+        {
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+    }
+    return result;
+}
+
+bool readUtf8ArrayList(JNIEnv* env, jobjectArray values, const char* label, std::vector<std::string>& output)
+{
+    if (values == nullptr)
+        return true;
+
+    const jsize count = env->GetArrayLength(values);
+    if (env->ExceptionCheck())
+        return false;
+
+    output.reserve(static_cast<size_t>(count));
+    for (jsize index = 0; index < count; ++index)
+    {
+        auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(values, index));
+        if (env->ExceptionCheck() || bytes == nullptr)
+        {
+            if (bytes != nullptr)
+                env->DeleteLocalRef(bytes);
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native ") + label + " entries must not be null");
+            return false;
+        }
+        std::string value = getUtf8Bytes(env, bytes);
+        env->DeleteLocalRef(bytes);
+        if (env->ExceptionCheck())
+            return false;
+        if (value.empty() || !isValidUtf8(value) || value.find('\0') != std::string::npos)
+        {
+            throwNativeException(env, std::string("Native ") + label + " entries must be non-empty UTF-8 without NUL");
+            return false;
+        }
+        output.push_back(std::move(value));
+    }
+    return true;
+}
+
+bool isLuauIdentifier(std::string_view name)
+{
+    if (name.empty())
+        return false;
+    auto isStart = [](char character)
+    {
+        return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || character == '_';
+    };
+    auto isContinue = [&](char character)
+    {
+        return isStart(character) || (character >= '0' && character <= '9');
+    };
+    if (!isStart(name.front()))
+        return false;
+    for (char character : name)
+    {
+        if (!isContinue(character))
+            return false;
+    }
+    static const std::unordered_set<std::string> reserved = {"and",  "break", "do",    "else",     "elseif", "end",    "false",  "for",    "function",
+                                                             "if",   "in",    "local", "nil",      "not",    "or",     "repeat", "return", "then",
+                                                             "true", "until", "while", "continue", "type",   "export", "declare"};
+    return reserved.find(std::string(name)) == reserved.end();
+}
+
+struct HostTypeAlias
+{
+    std::string name;
+    std::string declaration;
+};
+
+/**
+ * Copies the top-level type aliases a host module declaration contains. The definition files the
+ * type checker loads cannot require anything, so the aliases are inlined instead; a private alias
+ * has to come along because an exported one may refer to it.
+ */
+std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source)
+{
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    Luau::ParseOptions options;
+    Luau::ParseResult parseResult = Luau::Parser::parse(source.data(), source.size(), names, allocator, options);
+    std::vector<HostTypeAlias> aliases;
+    if (parseResult.root == nullptr)
+        return aliases;
+
+    std::vector<size_t> lineStarts{0};
+    for (size_t index = 0; index < source.size(); ++index)
+    {
+        if (source[index] == '\n')
+            lineStarts.push_back(index + 1);
+    }
+    auto offsetOf = [&](const Luau::Position& position) -> size_t
+    {
+        if (position.line >= lineStarts.size())
+            return source.size();
+        return std::min(source.size(), lineStarts[position.line] + position.column);
+    };
+
+    for (Luau::AstStat* stat : parseResult.root->body)
+    {
+        auto* alias = stat->as<Luau::AstStatTypeAlias>();
+        if (alias == nullptr)
+            continue;
+        const size_t begin = offsetOf(alias->location.begin);
+        const size_t end = offsetOf(alias->location.end);
+        if (end <= begin)
+            continue;
+        std::string declaration = source.substr(begin, end - begin);
+        if (alias->exported && declaration.compare(0, 6, "export") == 0)
+            declaration.erase(0, 6);
+        aliases.push_back({alias->name.value, std::move(declaration)});
+    }
+    return aliases;
+}
+
+std::string describeDefinitionFailure(const Luau::LoadDefinitionFileResult& result)
+{
+    std::string message;
+    size_t reported = 0;
+    auto append = [&](const std::string& text)
+    {
+        if (reported >= 3)
+            return;
+        if (!message.empty())
+            message += "; ";
+        message += text;
+        ++reported;
+    };
+
+    for (const Luau::ParseError& error : result.parseResult.errors)
+        append(error.getMessage());
+    if (result.module != nullptr)
+    {
+        for (const Luau::TypeError& error : result.module->errors)
+            append(Luau::toString(error));
+    }
+    return message.empty() ? "unknown declaration error" : message;
+}
+
+/**
+ * Declares the host's globals to the type checker. Each global is loaded as a definition file that
+ * carries the host type aliases and declares the global with the contract's type expression; the
+ * values themselves are pushed into each VM separately.
+ */
+bool declareHostGlobals(
+    Luau::Frontend& frontend,
+    const std::vector<std::vector<HostTypeAlias>>& hostTypeAliases,
+    const std::vector<std::string>& globalNames,
+    const std::vector<std::string>& globalTypeExprs,
+    const std::string& rootModuleName,
+    std::vector<CompilationDiagnosticData>& diagnostics
+)
+{
+    // A host type that would shadow a builtin such as `string` is left to the builtin, so the type
+    // expressions of every global keep their usual meaning. The first module to declare a name
+    // owns it.
+    std::string typeAliases;
+    std::unordered_set<std::string> declaredNames{"__host_global"};
+    for (const std::vector<HostTypeAlias>& moduleAliases : hostTypeAliases)
+    {
+        for (const HostTypeAlias& alias : moduleAliases)
+        {
+            if (frontend.globals.globalScope->exportedTypeBindings.count(alias.name) != 0)
+                continue;
+            if (!declaredNames.insert(alias.name).second)
+                continue;
+            typeAliases += alias.declaration;
+            typeAliases += "\n";
+        }
+    }
+
+    for (size_t index = 0; index < globalNames.size(); ++index)
+    {
+        std::string definition = typeAliases;
+        definition += "type __host_global = " + globalTypeExprs[index] + "\n";
+        if (isLuauIdentifier(globalNames[index]))
+            definition += "declare " + globalNames[index] + ": __host_global\n";
+
+        Luau::LoadDefinitionFileResult result = frontend.loadDefinitionFile(
+            frontend.globals,
+            frontend.globals.globalScope,
+            definition,
+            "@host-global/" + globalNames[index],
+            /* captureComments */ false,
+            /* typeCheckForAutocomplete */ false
+        );
+        if (result.success)
+            continue;
+
+        CompilationDiagnosticData diagnostic;
+        diagnostic.stage = 1;
+        diagnostic.moduleName = rootModuleName;
+        diagnostic.message = "Global " + globalNames[index] + " cannot be declared: " + describeDefinitionFailure(result);
+        diagnostics.push_back(std::move(diagnostic));
+    }
+
+    return diagnostics.empty();
+}
+
 } // namespace
 } // namespace leawind::luau
 
@@ -2985,7 +3316,16 @@ extern "C"
         return result;
     }
 
-    jobjectArray typecheckImpl(JNIEnv* env, jclass, jbyteArray rootModuleNameUtf8, jobjectArray moduleNamesUtf8, jobjectArray sourcesUtf8)
+    jobjectArray typecheckImpl(
+        JNIEnv* env,
+        jclass,
+        jbyteArray rootModuleNameUtf8,
+        jobjectArray moduleNamesUtf8,
+        jobjectArray sourcesUtf8,
+        jobjectArray hostModuleNamesUtf8,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalTypeExprsUtf8
+    )
     {
         using namespace leawind::luau;
 
@@ -3000,6 +3340,27 @@ extern "C"
             return nullptr;
         }
 
+        std::vector<std::string> hostModuleNames;
+        std::vector<std::string> globalNames;
+        std::vector<std::string> globalTypeExprs;
+        if (!readUtf8ArrayList(env, hostModuleNamesUtf8, "host module names", hostModuleNames) ||
+            !readUtf8ArrayList(env, globalNamesUtf8, "global names", globalNames) ||
+            !readUtf8ArrayList(env, globalTypeExprsUtf8, "global type expressions", globalTypeExprs))
+            return nullptr;
+        if (globalNames.size() != globalTypeExprs.size())
+        {
+            throwNativeException(env, "Native global name and type expression counts must match");
+            return nullptr;
+        }
+
+        std::vector<std::vector<HostTypeAlias>> hostTypeAliases(hostModuleNames.size());
+        for (size_t index = 0; index < hostModuleNames.size(); ++index)
+        {
+            const auto declaration = sources.find(hostModuleNames[index]);
+            if (declaration != sources.end())
+                hostTypeAliases[index] = collectHostTypeAliases(declaration->second);
+        }
+
         InMemorySourceResolver fileResolver(std::move(sources));
         StrictConfigResolver configResolver;
         Luau::FrontendOptions options;
@@ -3012,19 +3373,16 @@ extern "C"
         // keeps the diagnostics of this library unchanged across the Luau version bump.
         Luau::Frontend frontend(Luau::SolverMode::Old, &fileResolver, &configResolver, options);
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
+
+        std::vector<CompilationDiagnosticData> diagnostics;
+
+        // The contract's global types are declared before the script modules are checked, so every
+        // module sees them; the values are pushed into each VM separately.
+        if (!globalTypeExprs.empty() && !declareHostGlobals(frontend, hostTypeAliases, globalNames, globalTypeExprs, rootModuleName, diagnostics))
+            return newCompilationDiagnosticArray(env, diagnostics);
+
         Luau::freeze(frontend.globals.globalTypes);
 
-        struct Diagnostic
-        {
-            int stage;
-            std::string moduleName;
-            std::string message;
-            int startLine = 0;
-            int startColumn = 0;
-            int endLine = 0;
-            int endColumn = 0;
-        };
-        std::vector<Diagnostic> diagnostics;
         std::unordered_set<std::string> seenDiagnostics;
         std::vector<std::string> namesToCheck;
         namesToCheck.reserve(orderedNames.size());
@@ -3064,53 +3422,7 @@ extern "C"
             }
         }
 
-        const JniSymbols* symbols = jniSymbols(env);
-        if (symbols == nullptr)
-            return nullptr;
-        jobjectArray result = env->NewObjectArray(static_cast<jsize>(diagnostics.size()), symbols->compilationDiagnostic, nullptr);
-        if (result == nullptr)
-            return nullptr;
-
-        for (size_t index = 0; index < diagnostics.size(); ++index)
-        {
-            jbyteArray moduleName = newByteArray(env, diagnostics[index].moduleName);
-            jbyteArray message = newByteArray(env, diagnostics[index].message);
-            if (moduleName == nullptr || message == nullptr)
-            {
-                if (moduleName != nullptr)
-                    env->DeleteLocalRef(moduleName);
-                if (message != nullptr)
-                    env->DeleteLocalRef(message);
-                env->DeleteLocalRef(result);
-                return nullptr;
-            }
-            jobject diagnostic = env->NewObject(
-                symbols->compilationDiagnostic,
-                symbols->compilationDiagnosticConstructor,
-                static_cast<jint>(diagnostics[index].stage),
-                moduleName,
-                message,
-                static_cast<jint>(diagnostics[index].startLine),
-                static_cast<jint>(diagnostics[index].startColumn),
-                static_cast<jint>(diagnostics[index].endLine),
-                static_cast<jint>(diagnostics[index].endColumn)
-            );
-            env->DeleteLocalRef(moduleName);
-            env->DeleteLocalRef(message);
-            if (diagnostic == nullptr)
-            {
-                env->DeleteLocalRef(result);
-                return nullptr;
-            }
-            env->SetObjectArrayElement(result, static_cast<jsize>(index), diagnostic);
-            env->DeleteLocalRef(diagnostic);
-            if (env->ExceptionCheck())
-            {
-                env->DeleteLocalRef(result);
-                return nullptr;
-            }
-        }
-        return result;
+        return newCompilationDiagnosticArray(env, diagnostics);
     }
 
     jobject executeImpl(
@@ -3152,7 +3464,7 @@ extern "C"
         }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, static_cast<size_t>(maxMemoryBytes)
+            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, nullptr, nullptr, static_cast<size_t>(maxMemoryBytes)
         );
         if (env->ExceptionCheck())
             return nullptr;
@@ -3190,6 +3502,8 @@ extern "C"
         jobjectArray moduleNamesUtf8,
         jobjectArray bytecodeArrays,
         jobject hostRegistry,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalValues,
         jlong maxMemoryBytes
     )
     {
@@ -3217,13 +3531,15 @@ extern "C"
         }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, static_cast<size_t>(maxMemoryBytes)
+            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, globalNamesUtf8, globalValues, static_cast<size_t>(maxMemoryBytes)
         );
         if (env->ExceptionCheck())
             return 0;
         if (!instance->valid())
         {
-            throwNativeException(env, "Failed to create a Luau VM within its memory limit");
+            throwNativeException(
+                env, instance->creationError.empty() ? "Failed to create a Luau VM within its memory limit" : instance->creationError
+            );
             return 0;
         }
         return static_cast<jlong>(reinterpret_cast<intptr_t>(instance.release()));
@@ -3628,7 +3944,10 @@ extern "C"
         jclass bindingClass,
         jbyteArray rootModuleNameUtf8,
         jobjectArray moduleNamesUtf8,
-        jobjectArray sourcesUtf8
+        jobjectArray sourcesUtf8,
+        jobjectArray hostModuleNamesUtf8,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalTypeExprsUtf8
     )
     {
         using namespace leawind::luau;
@@ -3636,7 +3955,9 @@ extern "C"
             env,
             [&]()
             {
-                return typecheckImpl(env, bindingClass, rootModuleNameUtf8, moduleNamesUtf8, sourcesUtf8);
+                return typecheckImpl(
+                    env, bindingClass, rootModuleNameUtf8, moduleNamesUtf8, sourcesUtf8, hostModuleNamesUtf8, globalNamesUtf8, globalTypeExprsUtf8
+                );
             }
         );
     }
@@ -3686,13 +4007,17 @@ extern "C"
         jobjectArray moduleNamesUtf8,
         jobjectArray bytecodeArrays,
         jobject hostRegistry,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalValues,
         jlong maxMemoryBytes
     )
     {
         using namespace leawind::luau;
         try
         {
-            return createInstanceImpl(env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, maxMemoryBytes);
+            return createInstanceImpl(
+                env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, globalNamesUtf8, globalValues, maxMemoryBytes
+            );
         }
         catch (const std::exception& exception)
         {

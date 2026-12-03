@@ -10,6 +10,9 @@
  * travel from the host into the sandbox only. A table may also carry a metatable, so the script
  * uses host values with methods and operators.
  *
+ * <p>A host contract also declares the types of the globals a program may read; each VM supplies
+ * the values, so the same program can run against different host state.
+ *
  * <p>A call into Java carries data, and per-invocation state travels beside the values instead of
  * through them. A host function may report an expected failure to the script, and any other
  * throwable stays on the Java side.

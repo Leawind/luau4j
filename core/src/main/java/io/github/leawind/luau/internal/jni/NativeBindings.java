@@ -29,7 +29,12 @@ public final class NativeBindings {
   public static native byte[] compile(byte[] chunkNameUtf8, byte[] sourceUtf8);
 
   public static native NativeCompilationDiagnostic[] typecheckModules(
-      byte[] rootModuleNameUtf8, byte[][] moduleNamesUtf8, byte[][] sourcesUtf8);
+      byte[] rootModuleNameUtf8,
+      byte[][] moduleNamesUtf8,
+      byte[][] sourcesUtf8,
+      byte[][] hostModuleNamesUtf8,
+      byte[][] globalNamesUtf8,
+      byte[][] globalTypeExprsUtf8);
 
   public static native NativeExecutionResult execute(
       byte[] rootModuleNameUtf8,
@@ -48,6 +53,8 @@ public final class NativeBindings {
       byte[][] moduleNamesUtf8,
       byte[][] bytecodes,
       NativeHostRegistry hostRegistry,
+      byte[][] globalNamesUtf8,
+      NativeValue[] globalValues,
       long maxMemoryBytes);
 
   public static native NativeExecutionResult executeInstance(
