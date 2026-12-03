@@ -97,4 +97,7 @@ public final class NativeBindings {
   public static native NativeExecutionResult terminatePausedInstance(long handle);
 
   public static native void closeInstance(long handle);
+
+  public static native NativeExecutionResult resumeYieldedInstance(
+      long handle, NativeValue[] values, HostCallContext hostContext);
 }

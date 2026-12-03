@@ -67,6 +67,7 @@ constexpr int EXECUTION_HOST_CALL_LIMIT = 7;
 constexpr int EXECUTION_HOST_OUTPUT_LIMIT = 8;
 constexpr int EXECUTION_PAUSED = 9;
 constexpr int EXECUTION_TERMINATED = 10;
+constexpr int EXECUTION_YIELDED = 11;
 
 enum class ActiveOperation
 {
@@ -1823,7 +1824,7 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     case LUA_TTABLE:
         return convertTable(env, state, index, context, depth);
     default:
-        context.fail(std::string("Unsupported Luau return type: ") + lua_typename(state, lua_type(state, index)));
+        context.fail(std::string("Unsupported Luau value type: ") + lua_typename(state, lua_type(state, index)));
         return nullptr;
     }
 }
@@ -2898,7 +2899,7 @@ void finishExecutionSegment(ExecutionContext& context)
         context.exceededLimit = EXECUTION_RUNTIME_LIMIT;
 }
 
-std::string executionFailureMessage(lua_State* thread, int status, int executionStatus)
+std::string executionFailureMessage(lua_State* thread, int status)
 {
     if (status == EXECUTION_RUNTIME_LIMIT)
         return "Luau execution exceeded its maximum runtime";
@@ -2914,9 +2915,26 @@ std::string executionFailureMessage(lua_State* thread, int status, int execution
         return "Luau execution exceeded its host-output budget";
     if (status == EXECUTION_TERMINATED)
         return "Luau execution was terminated by a debugger request";
-    if (executionStatus == LUA_YIELD)
-        return "Luau execution cannot yield across the host boundary";
     return luaError(thread);
+}
+
+/** Whether the invocation is currently suspended by a script yield across the host boundary. */
+bool yieldSuspended(const NativeScriptInstance& instance)
+{
+    return !instance.paused && instance.activeOperation != ActiveOperation::None && instance.thread != nullptr &&
+           lua_status(instance.thread) == LUA_YIELD;
+}
+
+/** Whether the instance holds a suspended invocation that another call must not disturb. */
+bool invocationSuspended(const NativeScriptInstance& instance)
+{
+    return instance.paused || yieldSuspended(instance);
+}
+
+/** Whether an execution status leaves the invocation resumable instead of settling it. */
+bool executionSuspended(int status)
+{
+    return status == EXECUTION_PAUSED || status == EXECUTION_YIELDED;
 }
 
 jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executionStatus, bool captureExports)
@@ -2945,6 +2963,34 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
     instance.pausedThreads.clear();
     lua_singlestep(thread, false);
     clearSingleStep(instance);
+    if (executionStatus == LUA_YIELD && context.exceededLimit == EXECUTION_COMPLETED)
+    {
+        // The thread stays suspended with the yielded values on its stack; resuming replaces them
+        // with the values the host supplies.
+        ValueCodecContext valueContext;
+        jobjectArray values = newNativeValueArray(env, thread, lua_gettop(thread), valueContext);
+        if (values == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            context.lastStatus = valueContext.limitExceeded ? EXECUTION_VALUE_LIMIT : EXECUTION_VALUE_ERROR;
+            lua_resetthread(thread);
+            instance.loadingModules.clear();
+            instance.activeOperation = ActiveOperation::None;
+            return newNativeExecutionResult(
+                env,
+                context.lastStatus,
+                nullptr,
+                valueContext.error.empty() ? "Failed to encode yielded Luau values" : valueContext.error,
+                context.elapsedNanos,
+                context
+            );
+        }
+        context.lastStatus = EXECUTION_YIELDED;
+        jobject result = newNativeExecutionResult(env, EXECUTION_YIELDED, values, {}, context.elapsedNanos, context);
+        env->DeleteLocalRef(values);
+        return result;
+    }
     if (executionStatus != LUA_OK || context.exceededLimit != EXECUTION_COMPLETED)
     {
         int status = EXECUTION_RUNTIME_FAILED;
@@ -2959,7 +3005,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         jobject result = newNativeExecutionResult(
-            env, status, nullptr, executionFailureMessage(thread, status, executionStatus), context.elapsedNanos, context, nullptr, errorValue
+            env, status, nullptr, executionFailureMessage(thread, status), context.elapsedNanos, context, nullptr, errorValue
         );
         if (errorValue != nullptr)
             env->DeleteLocalRef(errorValue);
@@ -3661,7 +3707,7 @@ extern "C"
             throwNativeException(env, "Script instance handle is null");
             return nullptr;
         }
-        if (instance->faulted || instance->paused)
+        if (instance->faulted || invocationSuspended(*instance))
         {
             throwNativeException(env, "Script instance cannot execute in its current state");
             return nullptr;
@@ -3694,12 +3740,12 @@ extern "C"
             static_cast<uint64_t>(maxHostOutputBytes)
         );
         instance->currentHostContext = nullptr;
-        if (instance->context.lastStatus != EXECUTION_PAUSED)
+        if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
         }
-        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && instance->context.lastStatus != EXECUTION_PAUSED))
+        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && !executionSuspended(instance->context.lastStatus)))
             instance->faulted = true;
         return result;
     }
@@ -3717,7 +3763,7 @@ extern "C"
         using namespace leawind::luau;
 
         auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        if (instance == nullptr || instance->faulted || instance->initialized || instance->paused)
+        if (instance == nullptr || instance->faulted || instance->initialized || invocationSuspended(*instance))
         {
             throwNativeException(env, "Script instance cannot be initialized in its current state");
             return nullptr;
@@ -3751,12 +3797,12 @@ extern "C"
             true
         );
         instance->currentHostContext = nullptr;
-        if (instance->context.lastStatus != EXECUTION_PAUSED)
+        if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
         }
-        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && instance->context.lastStatus != EXECUTION_PAUSED))
+        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && !executionSuspended(instance->context.lastStatus)))
             instance->faulted = true;
         else if (instance->context.lastStatus == EXECUTION_COMPLETED)
             instance->initialized = true;
@@ -3778,7 +3824,7 @@ extern "C"
         using namespace leawind::luau;
 
         auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        if (instance == nullptr || instance->faulted || !instance->initialized || instance->paused)
+        if (instance == nullptr || instance->faulted || !instance->initialized || invocationSuspended(*instance))
         {
             throwNativeException(env, "Script instance cannot invoke exports in its current state");
             return nullptr;
@@ -3843,7 +3889,7 @@ extern "C"
         finishExecutionSegment(context);
         instance->currentHostContext = nullptr;
         jobject result = finishExecution(env, *instance, executionStatus, false);
-        if (context.lastStatus != EXECUTION_PAUSED)
+        if (!executionSuspended(context.lastStatus))
         {
             instance->activeOperation = ActiveOperation::None;
             if (result == nullptr || context.lastStatus != EXECUTION_COMPLETED)
@@ -3997,9 +4043,69 @@ extern "C"
         instance->currentHostContext = nullptr;
 
         jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
-        if (instance->context.lastStatus != EXECUTION_PAUSED)
+        if (!executionSuspended(instance->context.lastStatus))
         {
             instance->skipBreakpointOnce = false;
+            instance->loadingModules.erase(instance->rootModuleName);
+            instance->activeOperation = ActiveOperation::None;
+            if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
+                instance->faulted = true;
+            else if (operation == ActiveOperation::Initialize)
+                instance->initialized = true;
+        }
+        return result;
+    }
+
+    jobject resumeYieldedInstanceImpl(JNIEnv* env, jlong handle, jobjectArray values, jobject hostContext)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || !yieldSuspended(*instance))
+        {
+            throwNativeException(env, "Script instance is not suspended by a yield");
+            return nullptr;
+        }
+        if (hostContext == nullptr)
+        {
+            throwNativeException(env, "Native host call context must not be null");
+            return nullptr;
+        }
+        if (values == nullptr)
+        {
+            throwNativeException(env, "Native yielded resume values must not be null");
+            return nullptr;
+        }
+
+        lua_State* thread = instance->thread;
+        // Drop the yielded values; the resume arguments take their place at the top of the stack.
+        lua_settop(thread, 0);
+        ValueCodecContext valueContext;
+        const jsize valueCount = env->GetArrayLength(values);
+        for (jsize index = 0; index < valueCount; ++index)
+        {
+            jobject value = env->GetObjectArrayElement(values, index);
+            if (value == nullptr || !pushNativeValue(env, thread, value, valueContext, 0))
+            {
+                if (value != nullptr)
+                    env->DeleteLocalRef(value);
+                if (!env->ExceptionCheck())
+                    throwNativeException(env, valueContext.error.empty() ? "Failed to decode yielded resume values" : valueContext.error);
+                return nullptr;
+            }
+            env->DeleteLocalRef(value);
+        }
+
+        const ActiveOperation operation = instance->activeOperation;
+        instance->currentHostContext = hostContext;
+        startExecutionSegment(thread, instance->context);
+        const int executionStatus = lua_resume(thread, nullptr, valueCount);
+        finishExecutionSegment(instance->context);
+        instance->currentHostContext = nullptr;
+
+        jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
+        if (!executionSuspended(instance->context.lastStatus))
+        {
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
             if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
@@ -4243,6 +4349,24 @@ extern "C"
             [&]()
             {
                 return resumeInstanceImpl(env, handle, hostContext, stepMode);
+            }
+        );
+    }
+
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeYieldedInstance(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jobjectArray values,
+        jobject hostContext
+    )
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return resumeYieldedInstanceImpl(env, handle, values, hostContext);
             }
         );
     }

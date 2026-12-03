@@ -33,8 +33,10 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * Before initialization it runs its root chunk with {@code execute}; after it, the stored export
  * table is reached through {@code invokeExport}, and initializing again is rejected. A failed
  * invocation faults the instance, which then rejects every call until it is reset or closed. A
- * debugger pause keeps the invoked coroutine alive and makes the instance reject other calls
- * meanwhile.
+ * script yield suspends the invocation until {@link #resumeYielded(List)} supplies the values of
+ * the yield expression; a debugger pause keeps the invoked coroutine alive until its debugger
+ * continues or terminates it. Both a yielded and a paused invocation make the instance reject other
+ * calls meanwhile.
  *
  * <p>Every invocation runs under the {@link ExecutionBudget} passed to it and reports its own
  * usage. A host that lets initialization and export calls share one allowance accumulates their
@@ -61,6 +63,8 @@ public final class ScriptInstance implements AutoCloseable {
   private PausedOperation pausedOperation;
   private HostCallContext pausedHostContext;
   private PauseInfo pauseInfo;
+  private PausedOperation yieldedOperation;
+  private HostCallContext yieldedHostContext;
 
   ScriptInstance(
       byte[] rootModuleNameUtf8,
@@ -256,8 +260,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing or
-   *     paused
+   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
+   *     yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(String name, List<LuauValue> arguments) {
@@ -274,8 +278,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing or
-   *     paused
+   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
+   *     yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -293,8 +297,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing or
-   *     paused
+   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
+   *     yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -313,8 +317,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing or
-   *     paused
+   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
+   *     yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -359,6 +363,57 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
+   * Resumes an invocation that the script suspended with {@code coroutine.yield}.
+   *
+   * <p>The values become the results of the yield expression, exactly as a coroutine resume would
+   * supply them. The invocation continues with the host context, operation and remaining budget it
+   * started with; the caller does not supply them again. Time spent suspended does not count
+   * against the runtime budget.
+   *
+   * @param values the values the yield expression evaluates to, in order
+   * @return the execution result
+   * @throws IllegalStateException if the instance is closed, faulted, executing, debugger-paused or
+   *     not suspended by a yield
+   * @throws NullPointerException if {@code values} is null or contains null
+   */
+  public synchronized ExecutionResult resumeYielded(List<LuauValue> values) {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (faulted) {
+      throw new IllegalStateException("Script instance is faulted");
+    }
+    checkNotRunning();
+    Objects.requireNonNull(values, "values");
+    if (pausedOperation != null) {
+      throw new IllegalStateException(
+          "Script instance is paused; use its debugger to resume or terminate");
+    }
+    if (yieldedOperation == null) {
+      throw new IllegalStateException("Script instance is not suspended by a yield");
+    }
+
+    PausedOperation operation = yieldedOperation;
+    HostCallContext hostContext = yieldedHostContext;
+    var nativeValues = NativeValueCodec.toNativeValues(List.copyOf(values));
+    beginInvocation();
+    try {
+      ExecutionResult result =
+          NativeResultDecoder.decodeExecutionResult(
+              NativeBindings.resumeYieldedInstance(nativeHandle, nativeValues, hostContext));
+      acceptInvocationResult(result, operation, hostContext);
+      return result;
+    } catch (RuntimeException | Error throwable) {
+      faulted = true;
+      clearYield();
+      throw throwable;
+    } finally {
+      running = false;
+    }
+  }
+
+  /**
    * Returns whether the VM rejected an invocation and now requires a reset.
    *
    * @return {@code true} when every invocation is refused until the instance is reset
@@ -384,8 +439,8 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Returns the debugger bound to this instance.
    *
-   * <p>The debugger accepts calls only from the owner thread and only while the instance is idle or
-   * paused.
+   * <p>The debugger accepts calls only from the owner thread and only while the instance is idle,
+   * yielded or paused.
    *
    * @return the owner-thread debugger of this instance
    */
@@ -397,8 +452,8 @@ public final class ScriptInstance implements AutoCloseable {
    * Replaces the VM with a clean one built from the same compiled bytecode.
    *
    * <p>Globals, module caches and the export table are dropped, the fault flag and the initialized
-   * flag are cleared, and resolved breakpoints are carried over to the new VM. The instance stays
-   * usable from its owner thread only.
+   * flag are cleared, and resolved breakpoints are carried over to the new VM. A suspended yield is
+   * discarded. The instance stays usable from its owner thread only.
    *
    * @throws IllegalStateException if the instance is closed, still executing, paused in the
    *     debugger, or called from another thread
@@ -432,6 +487,7 @@ public final class ScriptInstance implements AutoCloseable {
       faulted = false;
       initialized = false;
       clearPause();
+      clearYield();
       debugger.reapplyAfterReset();
     } finally {
       writeLock.unlock();
@@ -441,8 +497,8 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Closes the underlying VM and wipes the bytecode held by this instance.
    *
-   * <p>Closing twice has no effect. A paused invocation is not terminated by closing; the instance
-   * has to be idle.
+   * <p>Closing twice has no effect. A suspended invocation, whether yielded or paused, is discarded
+   * along with the VM.
    *
    * @throws IllegalStateException if the instance is still executing or called from another thread
    */
@@ -457,6 +513,7 @@ public final class ScriptInstance implements AutoCloseable {
         NativeBindings.closeInstance(nativeHandle);
         nativeHandle = 0;
         clearPause();
+        clearYield();
         for (byte[] bytecode : bytecodes) {
           Arrays.fill(bytecode, (byte) 0);
         }
@@ -476,6 +533,10 @@ public final class ScriptInstance implements AutoCloseable {
     if (pausedOperation != null) {
       throw new IllegalStateException(
           "Script instance is paused; use its debugger to resume or terminate");
+    }
+    if (yieldedOperation != null) {
+      throw new IllegalStateException(
+          "Script instance is suspended by a yield; resume the suspended invocation to continue");
     }
   }
 
@@ -615,10 +676,18 @@ public final class ScriptInstance implements AutoCloseable {
       pausedOperation = operation;
       pausedHostContext = hostContext;
       pauseInfo = paused.pauseInfo();
+      clearYield();
+      return;
+    }
+    if (result instanceof ExecutionResult.Yielded) {
+      clearPause();
+      yieldedOperation = operation;
+      yieldedHostContext = hostContext;
       return;
     }
 
     clearPause();
+    clearYield();
     if (result instanceof ExecutionResult.Completed) {
       if (operation == PausedOperation.INITIALIZE) {
         initialized = true;
@@ -632,6 +701,11 @@ public final class ScriptInstance implements AutoCloseable {
     pausedOperation = null;
     pausedHostContext = null;
     pauseInfo = null;
+  }
+
+  private void clearYield() {
+    yieldedOperation = null;
+    yieldedHostContext = null;
   }
 
   private static void validateExportName(String name) {

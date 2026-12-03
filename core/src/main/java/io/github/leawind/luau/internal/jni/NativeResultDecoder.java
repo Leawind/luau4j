@@ -57,6 +57,8 @@ public final class NativeResultDecoder {
               ExecutionResult.LimitExceeded.Kind.HOST_OUTPUT, message, metrics);
       case 9 -> new ExecutionResult.Paused(decodePauseInfo(result.pauseInfo()), metrics);
       case 10 -> new ExecutionResult.Terminated(message, metrics);
+      case 11 ->
+          new ExecutionResult.Yielded(NativeValueCodec.fromNativeValues(result.values()), metrics);
       default -> throw new LinkageError("Unknown native execution status: " + result.status());
     };
   }

@@ -9,16 +9,17 @@ import java.util.Optional;
 /**
  * Result of one sandboxed Luau execution.
  *
- * <p>Execution either completes, pauses in the debugger, fails inside Luau or at the host boundary,
- * stops because a hard limit was reached, or is terminated by the debugger. Every outcome except
- * completion and pausing faults the instance that ran it.
+ * <p>Execution either completes, yields, pauses in the debugger, fails inside Luau or at the host
+ * boundary, stops because a hard limit was reached, or is terminated by the debugger. Every outcome
+ * except completion, yielding and pausing faults the instance that ran it.
  */
 public sealed interface ExecutionResult
     permits ExecutionResult.Completed,
         ExecutionResult.Paused,
         ExecutionResult.RuntimeFailed,
         ExecutionResult.LimitExceeded,
-        ExecutionResult.Terminated {
+        ExecutionResult.Terminated,
+        ExecutionResult.Yielded {
 
   /**
    * Returns the resource usage of the invocation that produced this result.
@@ -135,6 +136,24 @@ public sealed interface ExecutionResult
     /** Rejects null arguments. */
     public Terminated {
       Objects.requireNonNull(message, "message");
+      Objects.requireNonNull(metrics, "metrics");
+    }
+  }
+
+  /**
+   * A script yield that suspends the invocation until its owner resumes it with values.
+   *
+   * <p>The values are the ones the script passed to {@code coroutine.yield}. The instance stays
+   * busy until {@link io.github.leawind.luau.v1.api.ScriptInstance#resumeYielded(java.util.List)}
+   * supplies the results of the yield expression; a yield does not fault the instance.
+   *
+   * @param values the values the script yielded, empty when it yielded none
+   * @param metrics the resource usage accumulated up to the yield
+   */
+  record Yielded(List<LuauValue> values, ExecutionMetrics metrics) implements ExecutionResult {
+    /** Rejects null arguments and null values. */
+    public Yielded {
+      values = List.copyOf(Objects.requireNonNull(values, "values"));
       Objects.requireNonNull(metrics, "metrics");
     }
   }
