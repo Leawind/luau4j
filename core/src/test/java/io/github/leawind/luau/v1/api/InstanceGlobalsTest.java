@@ -19,9 +19,12 @@ import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
+import io.github.leawind.luau.v1.api.value.LuauVector;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class InstanceGlobalsTest {
@@ -227,6 +230,245 @@ class InstanceGlobalsTest {
 
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       assertEquals(api(), completed(instance.invokeExport("get", List.of())));
+    }
+  }
+
+  @Test
+  void globalsCanCarryHostFunctions() {
+    List<LuauValue> received = new ArrayList<>();
+    LuauTable api =
+        LuauTable.of(
+            "ping",
+            (HostFunction)
+                (context, arguments) -> {
+                  received.addAll(arguments);
+                  return List.of(new LuauNumber(42));
+                });
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    ping = function(): number
+                        return api.ping(7)
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("api", "{ ping: (number) -> number }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(42), completed(instance.invokeExport("ping", List.of())));
+      assertEquals(List.of(new LuauNumber(7)), received);
+    }
+  }
+
+  @Test
+  void globalHostFunctionsWorkForNamesThatAreNotIdentifiers() {
+    LuauTable api =
+        LuauTable.of("ping", (HostFunction) (context, arguments) -> List.of(new LuauNumber(5)));
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    ping = function(): number
+                        return _G["api.v1"].ping()
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("api.v1", "{ ping: () -> number }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api.v1", api)))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(5), completed(instance.invokeExport("ping", List.of())));
+    }
+  }
+
+  @Test
+  void globalArraysCanHoldHostTables() {
+    LuauTable first =
+        LuauTable.of("ping", (HostFunction) (context, arguments) -> List.of(new LuauNumber(3)));
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    ping = function(): number
+                        return list[1].ping()
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("list", "{ { ping: () -> number } }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(
+                new InstanceConfig(MEMORY, Map.of("list", new LuauArray(List.of(first)))))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(3), completed(instance.invokeExport("ping", List.of())));
+    }
+  }
+
+  @Test
+  void globalTablesShareTheirMetatable() {
+    LuauTable methods =
+        LuauTable.of("bump", (HostFunction) (context, arguments) -> List.of(new LuauNumber(1)));
+    LuauTable metatable = LuauTable.of("__index", methods);
+    LuauTable first =
+        LuauTable.builder().field("x", new LuauNumber(1)).metatable(metatable).build();
+    LuauTable second =
+        LuauTable.builder().field("y", new LuauNumber(2)).metatable(metatable).build();
+    HostModule host =
+        new HostModule(
+            "host/values",
+            "1",
+            "return (nil :: any) :: { other: { bump: () -> number } }",
+            () -> LuauTable.of("other", second));
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                local host = require("host/values")
+                return {
+                    shared = function(): boolean
+                        return getmetatable(a :: any) == getmetatable(b :: any)
+                            and getmetatable(a :: any) == getmetatable(host.other :: any)
+                    end,
+                    bump = function(): number
+                        return a.bump()
+                    end,
+                }
+                """),
+            HostContract.of(
+                Map.of(
+                    "a", "{ x: number, bump: () -> number }",
+                    "b", "{ y: number, bump: () -> number }"),
+                host));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("a", first, "b", second)))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauBoolean(true), completed(instance.invokeExport("shared", List.of())));
+      assertEquals(new LuauNumber(1), completed(instance.invokeExport("bump", List.of())));
+    }
+  }
+
+  @Test
+  void globalHostTablesAreReadOnlyForScripts() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    change = function(): boolean
+                        api.x = 1
+                        return true
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("api", "{ x: number }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(
+                new InstanceConfig(MEMORY, Map.of("api", LuauTable.of("x", new LuauNumber(0)))))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var failed =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("change", List.of()));
+      assertTrue(failed.message().contains("readonly"), failed::message);
+    }
+  }
+
+  @Test
+  void globalHostFunctionsStillWorkAfterReset() {
+    AtomicInteger calls = new AtomicInteger();
+    LuauTable api =
+        LuauTable.of(
+            "ping",
+            (HostFunction)
+                (context, arguments) -> {
+                  calls.incrementAndGet();
+                  return List.of(new LuauNumber(1));
+                });
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    ping = function(): number
+                        return api.ping()
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("api", "{ ping: () -> number }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(1), completed(instance.invokeExport("ping", List.of())));
+
+      instance.reset();
+
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(1), completed(instance.invokeExport("ping", List.of())));
+      assertEquals(2, calls.get());
+    }
+  }
+
+  @Test
+  void vectorGlobalsKeepTheirNativeType() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    sum = function(): number
+                        local total = origin + offset
+                        return total.x + total.y + total.z
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("origin", "vector", "offset", "vector")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(
+                new InstanceConfig(
+                    MEMORY,
+                    Map.of(
+                        "origin", new LuauVector(1, 2, 3),
+                        "offset", new LuauVector(4, 5, 6))))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(21), completed(instance.invokeExport("sum", List.of())));
     }
   }
 

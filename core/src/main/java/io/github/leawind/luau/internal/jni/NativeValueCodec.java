@@ -52,6 +52,48 @@ public final class NativeValueCodec {
         .toArray(NativeValue[]::new);
   }
 
+  /**
+   * Rejects values that would exceed the value boundary when a VM receives them.
+   *
+   * <p>Only the parts that carry payload count: strings, buffers, vectors, table keys and the
+   * tables themselves. A host function is behaviour rather than data and does not count, which is
+   * what lets a host table be configured as a global.
+   *
+   * @param values the values a VM is about to receive
+   * @throws IllegalArgumentException if a value breaks a boundary limit
+   * @throws NullPointerException if a value is null
+   */
+  public static void requireWithinBoundary(List<LuauValue> values) {
+    Budget budget = new Budget();
+    for (LuauValue value : values) {
+      checkBoundary(value, budget, 0);
+    }
+  }
+
+  private static void checkBoundary(LuauValue value, Budget budget, int depth) {
+    Objects.requireNonNull(value, "value");
+    budget.visit(depth);
+    if (value instanceof LuauVector) {
+      budget.addVectorBytes();
+    } else if (value instanceof LuauString stringValue) {
+      budget.addStringBytes(stringValue.value().getBytes(StandardCharsets.UTF_8).length);
+    } else if (value instanceof LuauBuffer bufferValue) {
+      budget.addBufferBytes(bufferValue.value().length);
+    } else if (value instanceof LuauArray arrayValue) {
+      for (LuauValue element : arrayValue.values()) {
+        checkBoundary(element, budget, depth + 1);
+      }
+    } else if (value instanceof LuauTable tableValue) {
+      for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
+        budget.addStringBytes(entry.getKey().getBytes(StandardCharsets.UTF_8).length);
+        if (entry.getValue() instanceof LuauValue member) {
+          checkBoundary(member, budget, depth + 1);
+        }
+      }
+      tableValue.metatable().ifPresent(metatable -> checkBoundary(metatable, budget, depth + 1));
+    }
+  }
+
   /** Counts the variable-length payload emitted by a host return value. */
   public static long outputBytes(List<LuauValue> values) {
     long[] total = {0};

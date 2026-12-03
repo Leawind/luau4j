@@ -55,6 +55,10 @@ constexpr size_t VALUE_MAX_BUFFER_BYTES = 1024 * 1024;
 constexpr size_t VALUE_MAX_TOTAL_BYTES = 1024 * 1024;
 constexpr size_t ERROR_MAX_BYTES = 64 * 1024;
 
+// Mirrors NativeHostRegistry: instance globals are addressed as a module of their own so a global
+// host table's functions never collide with a host module or a shared metatable.
+constexpr const char* HOST_GLOBAL_MODULE_NAME = "<global>";
+
 constexpr int EXECUTION_COMPLETED = 0;
 constexpr int EXECUTION_RUNTIME_FAILED = 1;
 constexpr int EXECUTION_RUNTIME_LIMIT = 2;
@@ -205,6 +209,15 @@ void debuggerBreak(lua_State* state, lua_Debug* debug);
 void debuggerStep(lua_State* state, lua_Debug* debug);
 void debuggerInterrupt(lua_State* state, lua_Debug* debug);
 bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::string_view moduleName);
+bool pushHostValue(
+    lua_State* state,
+    NativeScriptInstance* instance,
+    JNIEnv* env,
+    jobject value,
+    std::string_view moduleName,
+    std::string_view path,
+    std::string& error
+);
 bool pushHostTable(
     lua_State* state,
     NativeScriptInstance* instance,
@@ -223,6 +236,7 @@ bool pushSharedMetatable(
     std::string& error
 );
 int invokeHostFunction(lua_State* state);
+std::string encodePathSegment(std::string_view segment);
 void reportAndClearJavaException(JNIEnv* env);
 
 struct MetatableEntry
@@ -474,6 +488,10 @@ struct JniSymbols
     jmethodID luauBooleanValue = nullptr;
     jclass luauNumber = nullptr;
     jmethodID luauNumberValue = nullptr;
+    jclass luauVector = nullptr;
+    jmethodID luauVectorX = nullptr;
+    jmethodID luauVectorY = nullptr;
+    jmethodID luauVectorZ = nullptr;
     jclass luauString = nullptr;
     jmethodID luauStringValue = nullptr;
     jclass luauBuffer = nullptr;
@@ -551,19 +569,33 @@ jclass resolveClass(JNIEnv* env, const char* name)
 void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
 {
     jclass* classes[] = {
-        &symbols.nativeValue,     &symbols.byteArray,
-        &symbols.string,          &symbols.exception,
-        &symbols.stackFrame,      &symbols.pauseInfo,
-        &symbols.executionResult, &symbols.compilationDiagnostic,
-        &symbols.hostRegistry,    &symbols.hostCallResult,
-        &symbols.luauTable,       &symbols.luauNil,
-        &symbols.luauBoolean,     &symbols.luauNumber,
-        &symbols.luauString,      &symbols.luauBuffer,
-        &symbols.luauArray,       &symbols.list,
-        &symbols.hostFunction,    &symbols.map,
-        &symbols.mapEntry,        &symbols.set,
-        &symbols.iterator,        &symbols.optional,
-        &symbols.system,          &symbols.standardCharsets,
+        &symbols.nativeValue,
+        &symbols.byteArray,
+        &symbols.string,
+        &symbols.exception,
+        &symbols.stackFrame,
+        &symbols.pauseInfo,
+        &symbols.executionResult,
+        &symbols.compilationDiagnostic,
+        &symbols.hostRegistry,
+        &symbols.hostCallResult,
+        &symbols.luauTable,
+        &symbols.luauNil,
+        &symbols.luauBoolean,
+        &symbols.luauNumber,
+        &symbols.luauVector,
+        &symbols.luauString,
+        &symbols.luauBuffer,
+        &symbols.luauArray,
+        &symbols.list,
+        &symbols.hostFunction,
+        &symbols.map,
+        &symbols.mapEntry,
+        &symbols.set,
+        &symbols.iterator,
+        &symbols.optional,
+        &symbols.system,
+        &symbols.standardCharsets,
     };
     for (jclass* entry : classes)
     {
@@ -747,6 +779,17 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         {"value", "()D", &symbols.luauNumberValue},
     };
     if (!resolveMethods(env, symbols.luauNumber, luauNumberMethods))
+        return false;
+
+    symbols.luauVector = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauVector");
+    if (symbols.luauVector == nullptr)
+        return false;
+    const JniMethod luauVectorMethods[] = {
+        {"x", "()F", &symbols.luauVectorX},
+        {"y", "()F", &symbols.luauVectorY},
+        {"z", "()F", &symbols.luauVectorZ},
+    };
+    if (!resolveMethods(env, symbols.luauVector, luauVectorMethods))
         return false;
 
     symbols.luauString = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauString");
@@ -1976,7 +2019,10 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
         return false;
     }
 
-    ValueCodecContext codec;
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return false;
+
     for (jsize index = 0; index < count; ++index)
     {
         auto nameBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(globalNamesUtf8, index));
@@ -2004,14 +2050,21 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
             return false;
         }
 
-        if (!pushNativeValue(env, globalState.get(), value, codec, 0))
+        // A host table reaches the VM through the registry, so its function members become shared
+        // closures and its metatable is shared with every other table that carries it. Data values
+        // take the direct path.
+        const std::string root = encodePathSegment(name);
+        std::string error;
+        const bool pushed = env->IsInstanceOf(value, symbols->luauTable)
+                                ? pushHostTable(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error)
+                                : pushHostValue(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
+        env->DeleteLocalRef(value);
+        if (!pushed)
         {
-            env->DeleteLocalRef(value);
             if (!env->ExceptionCheck())
-                creationError = codec.error.empty() ? "Failed to push a Luau global into the VM" : codec.error;
+                creationError = error.empty() ? "Failed to push a Luau global into the VM" : error;
             return false;
         }
-        env->DeleteLocalRef(value);
         lua_setglobal(globalState.get(), name.c_str());
     }
     return true;
@@ -2198,6 +2251,20 @@ bool pushHostValue(
             return false;
         }
         lua_pushnumber(state, numberValue);
+        return true;
+    }
+    if (env->IsInstanceOf(value, symbols->luauVector))
+    {
+        const jfloat componentX = env->CallFloatMethod(value, symbols->luauVectorX);
+        const jfloat componentY = env->CallFloatMethod(value, symbols->luauVectorY);
+        const jfloat componentZ = env->CallFloatMethod(value, symbols->luauVectorZ);
+        if (env->ExceptionCheck())
+        {
+            reportAndClearJavaException(env);
+            error = "Host vector value is unavailable";
+            return false;
+        }
+        lua_pushvector(state, componentX, componentY, componentZ);
         return true;
     }
     if (env->IsInstanceOf(value, symbols->luauString))

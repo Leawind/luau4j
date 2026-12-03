@@ -24,7 +24,8 @@ import java.util.Objects;
  * <p>The registry addresses a host function by the path it has in the export table: member names
  * joined by {@code .}, with {@code %}, {@code .}, {@code @} and {@code $} percent-encoded inside a
  * name. A table metatable is addressed from a root of its own, {@code @mt$<identity hash>}, so one
- * metatable is reachable from every table that shares it.
+ * metatable is reachable from every table that shares it. An instance global is addressed under the
+ * {@code <global>} module from a root named after the global itself.
  */
 public final class NativeHostRegistry {
   private static final System.Logger LOGGER = System.getLogger(NativeHostRegistry.class.getName());
@@ -34,6 +35,7 @@ public final class NativeHostRegistry {
   private static final int VALUE_LIMIT = 3;
   private static final int MAX_FUNCTIONS_PER_MODULE = 256;
   private static final String METATABLE_ROOT = "@mt$";
+  private static final String GLOBAL_MODULE_NAME = "<global>";
 
   private final Map<String, LuauTable> moduleExports;
   private final Registrar registrar;
@@ -83,6 +85,18 @@ public final class NativeHostRegistry {
    */
   public void registerValues(List<LuauValue> values) {
     registrar.registerValues(Objects.requireNonNull(values, "values"));
+  }
+
+  /**
+   * Registers the host functions that instance globals carry.
+   *
+   * <p>Native code pushes a global host table from a root named after the global, so its functions
+   * have to be known before the table is pushed.
+   *
+   * @param globals the values the VM exposes as globals
+   */
+  public void registerGlobals(Map<String, LuauValue> globals) {
+    registrar.registerGlobals(Objects.requireNonNull(globals, "globals"));
   }
 
   /** Called by JNI. All Java failures are converted before returning to native code. */
@@ -181,6 +195,7 @@ public final class NativeHostRegistry {
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private final Map<String, HostFunction> sharedFunctions = new LinkedHashMap<>();
+    private final Map<String, HostFunction> globalFunctions = new LinkedHashMap<>();
     private final Map<String, Map<String, HostFunction>> moduleFunctions = new LinkedHashMap<>();
     private final IdentityHashMap<LuauTable, Boolean> metatables = new IdentityHashMap<>();
 
@@ -194,6 +209,17 @@ public final class NativeHostRegistry {
     void registerValues(List<LuauValue> values) {
       for (LuauValue value : values) {
         registerValue(value);
+      }
+    }
+
+    void registerGlobals(Map<String, LuauValue> globals) {
+      for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+        String root = encodeSegment(entry.getKey());
+        if (entry.getValue() instanceof LuauTable table) {
+          registerTable(root, table, globalFunctions);
+        } else if (entry.getValue() instanceof LuauArray array) {
+          registerArray(root, array, globalFunctions);
+        }
       }
     }
 
@@ -228,6 +254,9 @@ public final class NativeHostRegistry {
     HostFunction function(String moduleName, String memberPath) {
       if (memberPath.startsWith(METATABLE_ROOT)) {
         return sharedFunctions.get(memberPath);
+      }
+      if (GLOBAL_MODULE_NAME.equals(moduleName)) {
+        return globalFunctions.get(memberPath);
       }
       Map<String, HostFunction> functions = moduleFunctions.get(moduleName);
       return functions == null ? null : functions.get(memberPath);

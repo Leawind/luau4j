@@ -15,6 +15,7 @@ Changes:
 - Three-dimensional vectors cross the Java/Luau boundary as `LuauVector`, and scripts can use Luau's native vector arithmetic and equality on them.
 - A script instance can be given globals: the program declares their types when it is compiled, each instance supplies the values, and scripts read them by name.
   The sandbox freezes the table that holds them, every VM receives its own copy, and resetting the instance restores the values.
+- A global can be a host table, so scripts call the host functions it holds and use the methods and operators its metatable defines, while the table itself stays read-only.
 
 ## 0.2.0
 
