@@ -18,10 +18,8 @@ import java.util.Objects;
  * is read-only. Each instance receives its own copy of the configured values, so no two instances
  * share script state, and {@code reset()} builds the VM again from the same configuration.
  *
- * <p>A global is either a data value or a host function: a script that reads a function global
- * calls it directly, and one that reads a table global finds the functions its members hold. A
- * table may also carry a metatable, which gives it methods and operators; the table itself is
- * read-only, like every table a host provides.
+ * <p>A global is a data value or a host function, and a table among them may carry a metatable that
+ * gives it methods and operators. Every table a host provides is read-only.
  *
  * <p>A global can be configured only when the host contract the program was compiled with declares
  * it; a name the contract does not declare is rejected instead of being pushed into the VM.
