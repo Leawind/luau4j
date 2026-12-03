@@ -66,6 +66,21 @@ public final class NativeValueCodec {
   }
 
   /**
+   * Encodes one value that reaches a VM as a Luau error object.
+   *
+   * <p>An error value is plain data: a table that carries a metatable, and a host function, have no
+   * place in it, since the script would receive behaviour rather than data.
+   *
+   * @param value the value a host raises
+   * @return the encoded value
+   * @throws NullPointerException if {@code value} is null
+   * @throws IllegalArgumentException if the value is not plain data or breaks a boundary limit
+   */
+  public static NativeValue toNativeErrorValue(LuauValue value) {
+    return toNativeValue(Objects.requireNonNull(value, "error value"), new Budget(), 0, true);
+  }
+
+  /**
    * Rejects values that would exceed the value boundary when a VM receives them.
    *
    * <p>Only the parts that carry payload count: strings, buffers, vectors, table keys and the
@@ -196,6 +211,19 @@ public final class NativeValueCodec {
   }
 
   private static NativeValue toNativeValue(LuauValue value, Budget budget, int depth) {
+    return toNativeValue(value, budget, depth, false);
+  }
+
+  /**
+   * Encodes one value.
+   *
+   * @param value the value to encode
+   * @param budget the boundary accounting of the transfer
+   * @param depth the nesting depth of the value
+   * @param dataOnly whether the value must be plain data, which an error object requires
+   */
+  private static NativeValue toNativeValue(
+      LuauValue value, Budget budget, int depth, boolean dataOnly) {
     Objects.requireNonNull(value, "value");
     budget.visit(depth);
     if (value instanceof LuauNil) {
@@ -225,18 +253,21 @@ public final class NativeValueCodec {
     if (value instanceof LuauArray arrayValue) {
       NativeValue[] elements =
           arrayValue.values().stream()
-              .map(element -> toNativeValue(element, budget, depth + 1))
+              .map(element -> toNativeValue(element, budget, depth + 1, dataOnly))
               .toArray(NativeValue[]::new);
       return new NativeValue(ARRAY, false, 0, 0, 0, 0, null, elements, null);
     }
     if (value instanceof LuauTable tableValue) {
+      if (dataOnly && tableValue.metatable().isPresent()) {
+        throw new IllegalArgumentException("A Luau error value cannot carry a metatable");
+      }
       byte[][] keysUtf8 = new byte[tableValue.values().size()][];
       NativeValue[] elements = new NativeValue[keysUtf8.length];
       int index = 0;
       for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
         keysUtf8[index] = entry.getKey().getBytes(StandardCharsets.UTF_8);
         budget.addStringBytes(keysUtf8[index].length);
-        elements[index] = toNativeMember(entry.getValue(), budget, depth + 1);
+        elements[index] = toNativeMember(entry.getValue(), budget, depth + 1, dataOnly);
         ++index;
       }
       return new NativeValue(
@@ -255,11 +286,15 @@ public final class NativeValueCodec {
     throw new IllegalArgumentException("Unsupported Luau value type: " + value.getClass());
   }
 
-  private static NativeValue toNativeMember(LuauMember member, Budget budget, int depth) {
+  private static NativeValue toNativeMember(
+      LuauMember member, Budget budget, int depth, boolean dataOnly) {
     if (member instanceof LuauValue value) {
-      return toNativeValue(value, budget, depth);
+      return toNativeValue(value, budget, depth, dataOnly);
     }
     if (member instanceof HostFunction function) {
+      if (dataOnly) {
+        throw new IllegalArgumentException("A Luau error value cannot carry a host function");
+      }
       return new NativeValue(FUNCTION, false, 0, 0, 0, 0, null, null, null, null, function);
     }
     throw new IllegalArgumentException(
