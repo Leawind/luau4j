@@ -1,6 +1,8 @@
 package io.github.leawind.luau.internal.jni;
 
 import io.github.leawind.luau.internal.loader.NativeLibraryLoader;
+import io.github.leawind.luau.v1.api.compile.LibraryMemberConstantCallback;
+import io.github.leawind.luau.v1.api.compile.LibraryMemberTypeCallback;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 
@@ -29,6 +31,24 @@ public final class NativeBindings {
 
   public static native byte[] compile(byte[] chunkNameUtf8, byte[] sourceUtf8);
 
+  public static native byte[] compileWithOptions(
+      byte[] chunkNameUtf8,
+      byte[] sourceUtf8,
+      int optimizationLevel,
+      int debugLevel,
+      int typeInfoLevel,
+      int coverageLevel,
+      byte[] vectorLibUtf8,
+      byte[] vectorCtorUtf8,
+      byte[] vectorTypeUtf8,
+      int vectorPrecision,
+      byte[][] mutableGlobalsUtf8,
+      byte[][] userdataTypesUtf8,
+      byte[][] librariesWithKnownMembersUtf8,
+      LibraryMemberTypeCallback libraryMemberTypeCallback,
+      LibraryMemberConstantCallback libraryMemberConstantCallback,
+      byte[][] disabledBuiltinsUtf8);
+
   public static native NativeCompilationDiagnostic[] typecheckModules(
       byte[] rootModuleNameUtf8,
       byte[][] moduleNamesUtf8,
@@ -49,6 +69,19 @@ public final class NativeBindings {
       long maxHostOutputBytes,
       long maxMemoryBytes);
 
+  public static native NativeExecutionResult executeWithLibraries(
+      byte[] rootModuleNameUtf8,
+      byte[][] moduleNamesUtf8,
+      byte[][] bytecodes,
+      NativeHostRegistry hostRegistry,
+      HostCallContext hostContext,
+      long maxRuntimeNanos,
+      long maxInterruptChecks,
+      long maxHostCalls,
+      long maxHostOutputBytes,
+      long maxMemoryBytes,
+      int libraryMask);
+
   public static native long createInstance(
       byte[] rootModuleNameUtf8,
       byte[][] moduleNamesUtf8,
@@ -57,6 +90,16 @@ public final class NativeBindings {
       byte[][] globalNamesUtf8,
       LuauMember[] globalValues,
       long maxMemoryBytes);
+
+  public static native long createInstanceWithLibraries(
+      byte[] rootModuleNameUtf8,
+      byte[][] moduleNamesUtf8,
+      byte[][] bytecodes,
+      NativeHostRegistry hostRegistry,
+      byte[][] globalNamesUtf8,
+      LuauMember[] globalValues,
+      long maxMemoryBytes,
+      int libraryMask);
 
   public static native NativeExecutionResult executeInstance(
       long handle,
@@ -97,4 +140,20 @@ public final class NativeBindings {
   public static native NativeExecutionResult terminatePausedInstance(long handle);
 
   public static native void closeInstance(long handle);
+
+  public static native int gc(long handle, int operation, int data);
+
+  public static native void setCompileConstantNil(long constantHandle);
+
+  public static native void setCompileConstantBoolean(long constantHandle, boolean value);
+
+  public static native void setCompileConstantNumber(long constantHandle, double value);
+
+  public static native void setCompileConstantVector(
+      long constantHandle, float x, float y, float z, float w);
+
+  public static native void setCompileConstantVectord(
+      long constantHandle, double x, double y, double z, double w);
+
+  public static native void setCompileConstantString(long constantHandle, byte[] valueUtf8);
 }

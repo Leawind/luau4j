@@ -9,6 +9,7 @@ import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
+import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -155,7 +156,7 @@ public final class CompiledChunk implements AutoCloseable {
 
     try {
       var result =
-          NativeBindings.execute(
+          NativeBindings.executeWithLibraries(
               rootModuleNameUtf8,
               moduleNamesUtf8,
               bytecodes,
@@ -165,7 +166,8 @@ public final class CompiledChunk implements AutoCloseable {
               budget.maxInterruptChecks(),
               budget.maxHostCalls(),
               budget.maxHostOutputBytes(),
-              DEFAULT_MAX_MEMORY_BYTES);
+              DEFAULT_MAX_MEMORY_BYTES,
+              libraryMask(StandardLibrary.ALL));
       return NativeResultDecoder.decodeExecutionResult(result);
     } catch (NativeLuauException exception) {
       throw new IllegalStateException("Native Luau execution boundary failed", exception);
@@ -214,7 +216,8 @@ public final class CompiledChunk implements AutoCloseable {
         bytecodes,
         contract.modules(),
         config.maxMemoryBytes(),
-        config.globals());
+        config.globals(),
+        libraryMask(config.libraries()));
   }
 
   /**
@@ -230,6 +233,14 @@ public final class CompiledChunk implements AutoCloseable {
       }
       bytecodes = null;
     }
+  }
+
+  private static int libraryMask(Set<StandardLibrary> libraries) {
+    int mask = 0;
+    for (StandardLibrary library : libraries) {
+      mask |= library.bit();
+    }
+    return mask;
   }
 
   private static byte[][] deepClone(byte[][] values, String name) {

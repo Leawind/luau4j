@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -20,6 +21,7 @@
 
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Ast.h"
+#include "Luau/Bytecode.h"
 #include "Luau/Config.h"
 #include "Luau/ConfigResolver.h"
 #include "Luau/Error.h"
@@ -213,6 +215,56 @@ bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEn
 int invokeHostFunction(lua_State* state);
 void reportAndClearJavaException(JNIEnv* env);
 
+// GcOperation mirrors lua_GCOp in declaration order, so the Java constants and the upstream enum
+// have to stay in step.
+static_assert(
+    LUA_GCSTOP == 0 && LUA_GCRESTART == 1 && LUA_GCCOLLECT == 2 && LUA_GCCOUNT == 3 && LUA_GCCOUNTB == 4 && LUA_GCISRUNNING == 5 && LUA_GCSTEP == 6 &&
+        LUA_GCSETGOAL == 7 && LUA_GCSETSTEPMUL == 8 && LUA_GCSETSTEPSIZE == 9 && LUA_GCISPAUSED == 10,
+    "GcOperation in Java mirrors the lua_GCOp order"
+);
+
+struct BuiltinLibrary
+{
+    uint32_t bit;
+    const char* name;
+    lua_CFunction open;
+};
+
+// Mirrors lualibs[] in VM/src/linit.cpp: the same openers in the same order and with the same call
+// protocol, so opening a subset has exactly the effect luaL_openlibs has for the selected entries.
+// The class library luaL_openlibs opens behind a debug flag is not part of the default set, so it is
+// not part of this table either.
+const BuiltinLibrary BUILTIN_LIBRARIES[] = {
+    {1u << 0, "", luaopen_base},
+    {1u << 1, LUA_COLIBNAME, luaopen_coroutine},
+    {1u << 2, LUA_TABLIBNAME, luaopen_table},
+    {1u << 3, LUA_OSLIBNAME, luaopen_os},
+    {1u << 4, LUA_STRLIBNAME, luaopen_string},
+    {1u << 5, LUA_MATHLIBNAME, luaopen_math},
+    {1u << 6, LUA_DBLIBNAME, luaopen_debug},
+    {1u << 7, LUA_UTF8LIBNAME, luaopen_utf8},
+    {1u << 8, LUA_BITLIBNAME, luaopen_bit32},
+    {1u << 9, LUA_BUFFERLIBNAME, luaopen_buffer},
+    {1u << 10, LUA_VECLIBNAME, luaopen_vector},
+};
+
+constexpr uint32_t ALL_BUILTIN_LIBRARIES = (1u << 11) - 1;
+
+static_assert(sizeof(BUILTIN_LIBRARIES) / sizeof(BUILTIN_LIBRARIES[0]) == 11, "StandardLibrary in Java mirrors this table, one bit per entry");
+
+void openSelectedLibraries(lua_State* state, uint32_t mask)
+{
+    for (const BuiltinLibrary& library : BUILTIN_LIBRARIES)
+    {
+        if ((mask & library.bit) == 0)
+            continue;
+
+        lua_pushcfunction(state, library.open, nullptr);
+        lua_pushstring(state, library.name);
+        lua_call(state, 1, 0);
+    }
+}
+
 struct MetatableEntry
 {
     jobject table = nullptr;
@@ -265,7 +317,8 @@ struct NativeScriptInstance
         jobject hostRegistry,
         jobjectArray globalNamesUtf8,
         jobjectArray globalValues,
-        size_t maxMemory
+        size_t maxMemory,
+        uint32_t libraryMask
     )
         : globalState(nullptr)
         , rootModuleName(std::move(rootModuleName))
@@ -282,7 +335,7 @@ struct NativeScriptInstance
         if (globalState == nullptr)
             return;
 
-        luaL_openlibs(globalState.get());
+        openSelectedLibraries(globalState.get(), libraryMask);
         lua_pushcclosurek(globalState.get(), requireSourceModule, "require", 0, continueSourceModule);
         lua_setglobal(globalState.get(), "require");
         lua_setthreaddata(globalState.get(), this);
@@ -490,6 +543,15 @@ struct JniSymbols
 
     jclass hostFunction = nullptr;
 
+    jclass compileConstant = nullptr;
+    jmethodID compileConstantConstructor = nullptr;
+
+    jclass libraryMemberTypeCallback = nullptr;
+    jmethodID libraryMemberTypeApply = nullptr;
+
+    jclass libraryMemberConstantCallback = nullptr;
+    jmethodID libraryMemberConstantApply = nullptr;
+
     jclass map = nullptr;
     jmethodID mapSize = nullptr;
     jmethodID mapEntrySet = nullptr;
@@ -576,6 +638,9 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
         &symbols.luauArray,
         &symbols.list,
         &symbols.hostFunction,
+        &symbols.compileConstant,
+        &symbols.libraryMemberTypeCallback,
+        &symbols.libraryMemberConstantCallback,
         &symbols.map,
         &symbols.mapEntry,
         &symbols.set,
@@ -825,6 +890,31 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (symbols.hostFunction == nullptr)
         return false;
 
+    symbols.compileConstant = resolveClass(env, "io/github/leawind/luau/v1/api/compile/CompileConstant");
+    if (symbols.compileConstant == nullptr)
+        return false;
+    symbols.compileConstantConstructor = env->GetMethodID(symbols.compileConstant, "<init>", "(J)V");
+    if (symbols.compileConstantConstructor == nullptr)
+        return false;
+
+    symbols.libraryMemberTypeCallback = resolveClass(env, "io/github/leawind/luau/v1/api/compile/LibraryMemberTypeCallback");
+    if (symbols.libraryMemberTypeCallback == nullptr)
+        return false;
+    symbols.libraryMemberTypeApply = env->GetMethodID(symbols.libraryMemberTypeCallback, "apply", "(Ljava/lang/String;Ljava/lang/String;)I");
+    if (symbols.libraryMemberTypeApply == nullptr)
+        return false;
+
+    symbols.libraryMemberConstantCallback = resolveClass(env, "io/github/leawind/luau/v1/api/compile/LibraryMemberConstantCallback");
+    if (symbols.libraryMemberConstantCallback == nullptr)
+        return false;
+    symbols.libraryMemberConstantApply = env->GetMethodID(
+        symbols.libraryMemberConstantCallback,
+        "apply",
+        "(Ljava/lang/String;Ljava/lang/String;Lio/github/leawind/luau/v1/api/compile/CompileConstant;)V"
+    );
+    if (symbols.libraryMemberConstantApply == nullptr)
+        return false;
+
     symbols.map = resolveClass(env, "java/util/Map");
     if (symbols.map == nullptr)
         return false;
@@ -961,6 +1051,32 @@ void throwNativeException(JNIEnv* env, const std::string& message)
         env->Throw(exception);
         env->DeleteLocalRef(exception);
     }
+}
+
+/** Throws an IllegalStateException, for a call the public API documents as such. */
+void throwIllegalStateException(JNIEnv* env, const std::string& message)
+{
+    jclass exceptionClass = env->FindClass("java/lang/IllegalStateException");
+    if (exceptionClass == nullptr)
+    {
+        env->ExceptionClear();
+        throwNativeException(env, message);
+        return;
+    }
+    jstring javaMessage = newJavaUtf8String(env, message);
+    jmethodID constructor = javaMessage == nullptr ? nullptr : env->GetMethodID(exceptionClass, "<init>", "(Ljava/lang/String;)V");
+    if (constructor != nullptr)
+    {
+        jthrowable exception = static_cast<jthrowable>(env->NewObject(exceptionClass, constructor, javaMessage));
+        if (exception != nullptr)
+        {
+            env->Throw(exception);
+            env->DeleteLocalRef(exception);
+        }
+    }
+    if (javaMessage != nullptr)
+        env->DeleteLocalRef(javaMessage);
+    env->DeleteLocalRef(exceptionClass);
 }
 
 template<typename Result, typename Function>
@@ -3260,6 +3376,269 @@ bool declareHostGlobals(
     return diagnostics.empty();
 }
 
+/** Storage the compile option strings live in while luau_compile reads them. */
+struct CompileStringArray
+{
+    std::vector<std::string> storage;
+    std::vector<const char*> pointers;
+
+    void assign(std::vector<std::string> values)
+    {
+        storage = std::move(values);
+        pointers.clear();
+        pointers.reserve(storage.size() + 1);
+        for (const std::string& value : storage)
+            pointers.push_back(value.c_str());
+        pointers.push_back(nullptr);
+    }
+
+    const char* const* data() const
+    {
+        return storage.empty() ? nullptr : pointers.data();
+    }
+};
+
+bool readUtf8Strings(JNIEnv* env, jobjectArray values, const char* label, CompileStringArray& output)
+{
+    std::vector<std::string> strings;
+    if (values != nullptr)
+    {
+        const jsize count = env->GetArrayLength(values);
+        if (env->ExceptionCheck())
+            return false;
+        strings.reserve(static_cast<size_t>(count));
+        for (jsize index = 0; index < count; ++index)
+        {
+            auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(values, index));
+            if (bytes == nullptr)
+            {
+                if (!env->ExceptionCheck())
+                    throwNativeException(env, std::string("Native compile option ") + label + " entries must not be null");
+                return false;
+            }
+            std::string value = getUtf8Bytes(env, bytes);
+            env->DeleteLocalRef(bytes);
+            if (env->ExceptionCheck())
+                return false;
+            if (value.find('\0') != std::string::npos)
+            {
+                throwNativeException(env, std::string("Native compile option ") + label + " entries must not contain NUL");
+                return false;
+            }
+            strings.push_back(std::move(value));
+        }
+    }
+    output.assign(std::move(strings));
+    return true;
+}
+
+bool readOptionalUtf8(JNIEnv* env, jbyteArray value, const char* label, std::optional<std::string>& output)
+{
+    output.reset();
+    if (value == nullptr)
+        return true;
+    std::string text = getUtf8Bytes(env, value);
+    if (env->ExceptionCheck())
+        return false;
+    if (text.find('\0') != std::string::npos)
+    {
+        throwNativeException(env, std::string("Native compile option ") + label + " must not contain NUL");
+        return false;
+    }
+    output = std::move(text);
+    return true;
+}
+
+/**
+ * The Java callbacks of one compilation. lua_CompileOptions passes no userdata to its callbacks, so
+ * the context is found through thread local storage for the duration of luau_compile; a nested
+ * compilation restores the outer context when it finishes.
+ */
+struct CompileCallbackContext
+{
+    JNIEnv* env = nullptr;
+    jobject typeCallback = nullptr;
+    jobject constantCallback = nullptr;
+    jthrowable pendingException = nullptr;
+    bool exceptionPending = false;
+    std::deque<std::string> ownedStrings;
+};
+
+thread_local CompileCallbackContext* activeCompileCallbacks = nullptr;
+
+struct CompileCallbackScope
+{
+    explicit CompileCallbackScope(CompileCallbackContext* context)
+        : previous(activeCompileCallbacks)
+    {
+        activeCompileCallbacks = context;
+    }
+
+    ~CompileCallbackScope()
+    {
+        activeCompileCallbacks = previous;
+    }
+
+    CompileCallbackContext* previous;
+};
+
+/** Records the exception a callback threw so luau_compile can finish and the caller can get it. */
+void captureCallbackException(CompileCallbackContext& context)
+{
+    if (context.exceptionPending)
+    {
+        context.env->ExceptionClear();
+        return;
+    }
+
+    context.exceptionPending = true;
+    jthrowable exception = context.env->ExceptionOccurred();
+    if (exception != nullptr)
+    {
+        context.pendingException = static_cast<jthrowable>(context.env->NewGlobalRef(exception));
+        context.env->DeleteLocalRef(exception);
+    }
+    context.env->ExceptionClear();
+}
+
+int libraryMemberTypeCallback(const char* library, const char* member)
+{
+    CompileCallbackContext* context = activeCompileCallbacks;
+    if (context == nullptr || context->typeCallback == nullptr || context->exceptionPending)
+        return LBC_TYPE_ANY;
+
+    JNIEnv* env = context->env;
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+    {
+        captureCallbackException(*context);
+        return LBC_TYPE_ANY;
+    }
+
+    jstring libraryName = newJavaUtf8String(env, library != nullptr ? std::string_view(library) : std::string_view());
+    jstring memberName = newJavaUtf8String(env, member != nullptr ? std::string_view(member) : std::string_view());
+    if (env->ExceptionCheck() || libraryName == nullptr || memberName == nullptr)
+    {
+        if (libraryName != nullptr)
+            env->DeleteLocalRef(libraryName);
+        if (memberName != nullptr)
+            env->DeleteLocalRef(memberName);
+        captureCallbackException(*context);
+        return LBC_TYPE_ANY;
+    }
+
+    jint result = env->CallIntMethod(context->typeCallback, symbols->libraryMemberTypeApply, libraryName, memberName);
+    env->DeleteLocalRef(libraryName);
+    env->DeleteLocalRef(memberName);
+    if (env->ExceptionCheck())
+    {
+        captureCallbackException(*context);
+        return LBC_TYPE_ANY;
+    }
+    return static_cast<int>(result);
+}
+
+void libraryMemberConstantCallback(const char* library, const char* member, lua_CompileConstant* constant)
+{
+    CompileCallbackContext* context = activeCompileCallbacks;
+    if (context == nullptr || context->constantCallback == nullptr || context->exceptionPending || constant == nullptr)
+        return;
+
+    JNIEnv* env = context->env;
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+    {
+        captureCallbackException(*context);
+        return;
+    }
+
+    jstring libraryName = newJavaUtf8String(env, library != nullptr ? std::string_view(library) : std::string_view());
+    jstring memberName = newJavaUtf8String(env, member != nullptr ? std::string_view(member) : std::string_view());
+    if (env->ExceptionCheck() || libraryName == nullptr || memberName == nullptr)
+    {
+        if (libraryName != nullptr)
+            env->DeleteLocalRef(libraryName);
+        if (memberName != nullptr)
+            env->DeleteLocalRef(memberName);
+        captureCallbackException(*context);
+        return;
+    }
+
+    jobject constantObject =
+        env->NewObject(symbols->compileConstant, symbols->compileConstantConstructor, static_cast<jlong>(reinterpret_cast<intptr_t>(constant)));
+    if (env->ExceptionCheck() || constantObject == nullptr)
+    {
+        env->DeleteLocalRef(libraryName);
+        env->DeleteLocalRef(memberName);
+        captureCallbackException(*context);
+        return;
+    }
+
+    env->CallVoidMethod(context->constantCallback, symbols->libraryMemberConstantApply, libraryName, memberName, constantObject);
+    env->DeleteLocalRef(constantObject);
+    env->DeleteLocalRef(libraryName);
+    env->DeleteLocalRef(memberName);
+    if (env->ExceptionCheck())
+        captureCallbackException(*context);
+}
+
+/** Runs luau_compile with one option set and validates the bytecode it produced. */
+jbyteArray compileSource(
+    JNIEnv* env,
+    const std::string& chunk,
+    const std::string& source,
+    lua_CompileOptions& options,
+    CompileCallbackContext* callbacks
+)
+{
+    size_t bytecodeSize = 0;
+    BytecodePtr bytecode(nullptr, &std::free);
+    {
+        CompileCallbackScope scope(callbacks);
+        bytecode.reset(luau_compile(source.data(), source.size(), &options, &bytecodeSize));
+    }
+
+    if (callbacks != nullptr && callbacks->exceptionPending)
+    {
+        if (callbacks->pendingException != nullptr)
+        {
+            env->Throw(callbacks->pendingException);
+            env->DeleteGlobalRef(callbacks->pendingException);
+        }
+        else
+        {
+            throwNativeException(env, "A compile option callback failed");
+        }
+        return nullptr;
+    }
+
+    if (bytecode == nullptr)
+    {
+        throwNativeException(env, "Luau compiler returned no bytecode");
+        return nullptr;
+    }
+
+    LuaStatePtr validationState(luaL_newstate());
+    if (validationState == nullptr)
+    {
+        throwNativeException(env, "Failed to create a Luau validation state");
+        return nullptr;
+    }
+
+    const int loadStatus = luau_load(validationState.get(), chunk.c_str(), bytecode.get(), bytecodeSize, 0);
+    if (loadStatus != LUA_OK)
+    {
+        throwNativeException(env, luaError(validationState.get()));
+        return nullptr;
+    }
+
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(bytecodeSize));
+    if (result == nullptr)
+        return nullptr;
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytecodeSize), reinterpret_cast<const jbyte*>(bytecode.get()));
+    return result;
+}
+
 } // namespace
 } // namespace leawind::luau
 
@@ -3280,7 +3659,75 @@ extern "C"
         return env->NewStringUTF(LUAU_UPSTREAM_COMMIT);
     }
 
-    jbyteArray compileImpl(JNIEnv* env, jclass, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
+    jbyteArray compileImpl(
+        JNIEnv* env,
+        jclass,
+        jbyteArray chunkNameUtf8,
+        jbyteArray sourceUtf8,
+        jint optimizationLevel,
+        jint debugLevel,
+        jint typeInfoLevel,
+        jint coverageLevel,
+        jbyteArray vectorLibUtf8,
+        jbyteArray vectorCtorUtf8,
+        jbyteArray vectorTypeUtf8,
+        jint vectorPrecision,
+        jobjectArray mutableGlobalsUtf8,
+        jobjectArray userdataTypesUtf8,
+        jobjectArray librariesWithKnownMembersUtf8,
+        jobject libraryMemberTypeCallbackObject,
+        jobject libraryMemberConstantCallbackObject,
+        jobjectArray disabledBuiltinsUtf8
+    )
+    {
+        using namespace leawind::luau;
+
+        const std::string chunk = getUtf8Bytes(env, chunkNameUtf8);
+        const std::string source = getUtf8Bytes(env, sourceUtf8);
+        if (env->ExceptionCheck())
+            return nullptr;
+
+        std::optional<std::string> vectorLib;
+        std::optional<std::string> vectorCtor;
+        std::optional<std::string> vectorType;
+        CompileStringArray mutableGlobals;
+        CompileStringArray userdataTypes;
+        CompileStringArray librariesWithKnownMembers;
+        CompileStringArray disabledBuiltins;
+        if (!readOptionalUtf8(env, vectorLibUtf8, "vectorLib", vectorLib) || !readOptionalUtf8(env, vectorCtorUtf8, "vectorCtor", vectorCtor) ||
+            !readOptionalUtf8(env, vectorTypeUtf8, "vectorType", vectorType) ||
+            !readUtf8Strings(env, mutableGlobalsUtf8, "mutableGlobals", mutableGlobals) ||
+            !readUtf8Strings(env, userdataTypesUtf8, "userdataTypes", userdataTypes) ||
+            !readUtf8Strings(env, librariesWithKnownMembersUtf8, "librariesWithKnownMembers", librariesWithKnownMembers) ||
+            !readUtf8Strings(env, disabledBuiltinsUtf8, "disabledBuiltins", disabledBuiltins))
+            return nullptr;
+
+        lua_CompileOptions options{};
+        options.optimizationLevel = optimizationLevel;
+        options.debugLevel = debugLevel;
+        options.typeInfoLevel = typeInfoLevel;
+        options.coverageLevel = coverageLevel;
+        options.vectorLib = vectorLib ? vectorLib->c_str() : nullptr;
+        options.vectorCtor = vectorCtor ? vectorCtor->c_str() : nullptr;
+        options.vectorType = vectorType ? vectorType->c_str() : nullptr;
+        options.vectorPrecision = vectorPrecision;
+        options.mutableGlobals = mutableGlobals.data();
+        options.userdataTypes = userdataTypes.data();
+        options.librariesWithKnownMembers = librariesWithKnownMembers.data();
+        options.libraryMemberTypeCb = libraryMemberTypeCallbackObject != nullptr ? &libraryMemberTypeCallback : nullptr;
+        options.libraryMemberConstantCb = libraryMemberConstantCallbackObject != nullptr ? &libraryMemberConstantCallback : nullptr;
+        options.disabledBuiltins = disabledBuiltins.data();
+
+        CompileCallbackContext callbacks;
+        callbacks.env = env;
+        callbacks.typeCallback = libraryMemberTypeCallbackObject;
+        callbacks.constantCallback = libraryMemberConstantCallbackObject;
+
+        return compileSource(env, chunk, source, options, &callbacks);
+    }
+
+    /** Entry point of the ABI version 1 surface: the default options and no callbacks. */
+    jbyteArray compileDefaultImpl(JNIEnv* env, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
     {
         using namespace leawind::luau;
 
@@ -3292,36 +3739,7 @@ extern "C"
         lua_CompileOptions options{};
         options.optimizationLevel = 1;
         options.debugLevel = 2;
-        options.typeInfoLevel = 0;
-        options.coverageLevel = 0;
-
-        size_t bytecodeSize = 0;
-        BytecodePtr bytecode(luau_compile(source.data(), source.size(), &options, &bytecodeSize), &std::free);
-        if (bytecode == nullptr)
-        {
-            throwNativeException(env, "Luau compiler returned no bytecode");
-            return nullptr;
-        }
-
-        LuaStatePtr validationState(luaL_newstate());
-        if (validationState == nullptr)
-        {
-            throwNativeException(env, "Failed to create a Luau validation state");
-            return nullptr;
-        }
-
-        const int loadStatus = luau_load(validationState.get(), chunk.c_str(), bytecode.get(), bytecodeSize, 0);
-        if (loadStatus != LUA_OK)
-        {
-            throwNativeException(env, luaError(validationState.get()));
-            return nullptr;
-        }
-
-        jbyteArray result = env->NewByteArray(static_cast<jsize>(bytecodeSize));
-        if (result == nullptr)
-            return nullptr;
-        env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytecodeSize), reinterpret_cast<const jbyte*>(bytecode.get()));
-        return result;
+        return compileSource(env, chunk, source, options, nullptr);
     }
 
     jobjectArray typecheckImpl(
@@ -3445,7 +3863,8 @@ extern "C"
         jlong maxInterruptChecks,
         jlong maxHostCalls,
         jlong maxHostOutputBytes,
-        jlong maxMemoryBytes
+        jlong maxMemoryBytes,
+        jint libraryMask
     )
     {
         using namespace leawind::luau;
@@ -3470,9 +3889,21 @@ extern "C"
             throwNativeException(env, "Native execution limits are invalid");
             return nullptr;
         }
+        if ((static_cast<uint32_t>(libraryMask) & ~ALL_BUILTIN_LIBRARIES) != 0)
+        {
+            throwNativeException(env, "Native standard library selection is invalid");
+            return nullptr;
+        }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, nullptr, nullptr, static_cast<size_t>(maxMemoryBytes)
+            env,
+            rootModuleName,
+            std::move(moduleBytecodes),
+            hostRegistry,
+            nullptr,
+            nullptr,
+            static_cast<size_t>(maxMemoryBytes),
+            static_cast<uint32_t>(libraryMask)
         );
         if (env->ExceptionCheck())
             return nullptr;
@@ -3512,7 +3943,8 @@ extern "C"
         jobject hostRegistry,
         jobjectArray globalNamesUtf8,
         jobjectArray globalValues,
-        jlong maxMemoryBytes
+        jlong maxMemoryBytes,
+        jint libraryMask
     )
     {
         using namespace leawind::luau;
@@ -3537,9 +3969,21 @@ extern "C"
             throwNativeException(env, "Native instance memory limit must be positive");
             return 0;
         }
+        if ((static_cast<uint32_t>(libraryMask) & ~ALL_BUILTIN_LIBRARIES) != 0)
+        {
+            throwNativeException(env, "Native standard library selection is invalid");
+            return 0;
+        }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, globalNamesUtf8, globalValues, static_cast<size_t>(maxMemoryBytes)
+            env,
+            rootModuleName,
+            std::move(moduleBytecodes),
+            hostRegistry,
+            globalNamesUtf8,
+            globalValues,
+            static_cast<size_t>(maxMemoryBytes),
+            static_cast<uint32_t>(libraryMask)
         );
         if (env->ExceptionCheck())
             return 0;
@@ -3762,6 +4206,24 @@ extern "C"
         return result;
     }
 
+    jint gcImpl(JNIEnv* env, jlong handle, jint operation, jint data)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->globalState == nullptr)
+        {
+            throwNativeException(env, "Script instance handle is invalid");
+            return -1;
+        }
+        if (operation < static_cast<jint>(LUA_GCSTOP) || operation > static_cast<jint>(LUA_GCISPAUSED))
+        {
+            throwNativeException(env, "Garbage collection operation is invalid");
+            return -1;
+        }
+        return lua_gc(instance->globalState.get(), static_cast<int>(operation), static_cast<int>(data));
+    }
+
     jint setBreakpointImpl(JNIEnv* env, jlong handle, jbyteArray moduleNameUtf8, jint line, jboolean enabled)
     {
         using namespace leawind::luau;
@@ -3935,14 +4397,64 @@ extern "C"
     }
 
     JNIEXPORT jbyteArray JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_compile(JNIEnv* env, jclass bindingClass, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_compile(JNIEnv* env, jclass, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
     {
         using namespace leawind::luau;
         return guardNativeCall<jbyteArray>(
             env,
             [&]()
             {
-                return compileImpl(env, bindingClass, chunkNameUtf8, sourceUtf8);
+                return compileDefaultImpl(env, chunkNameUtf8, sourceUtf8);
+            }
+        );
+    }
+
+    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_compileWithOptions(
+        JNIEnv* env,
+        jclass bindingClass,
+        jbyteArray chunkNameUtf8,
+        jbyteArray sourceUtf8,
+        jint optimizationLevel,
+        jint debugLevel,
+        jint typeInfoLevel,
+        jint coverageLevel,
+        jbyteArray vectorLibUtf8,
+        jbyteArray vectorCtorUtf8,
+        jbyteArray vectorTypeUtf8,
+        jint vectorPrecision,
+        jobjectArray mutableGlobalsUtf8,
+        jobjectArray userdataTypesUtf8,
+        jobjectArray librariesWithKnownMembersUtf8,
+        jobject libraryMemberTypeCallbackObject,
+        jobject libraryMemberConstantCallbackObject,
+        jobjectArray disabledBuiltinsUtf8
+    )
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jbyteArray>(
+            env,
+            [&]()
+            {
+                return compileImpl(
+                    env,
+                    bindingClass,
+                    chunkNameUtf8,
+                    sourceUtf8,
+                    optimizationLevel,
+                    debugLevel,
+                    typeInfoLevel,
+                    coverageLevel,
+                    vectorLibUtf8,
+                    vectorCtorUtf8,
+                    vectorTypeUtf8,
+                    vectorPrecision,
+                    mutableGlobalsUtf8,
+                    userdataTypesUtf8,
+                    librariesWithKnownMembersUtf8,
+                    libraryMemberTypeCallbackObject,
+                    libraryMemberConstantCallbackObject,
+                    disabledBuiltinsUtf8
+                );
             }
         );
     }
@@ -4002,7 +4514,48 @@ extern "C"
                     maxInterruptChecks,
                     maxHostCalls,
                     maxHostOutputBytes,
-                    maxMemoryBytes
+                    maxMemoryBytes,
+                    ALL_BUILTIN_LIBRARIES
+                );
+            }
+        );
+    }
+
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_executeWithLibraries(
+        JNIEnv* env,
+        jclass bindingClass,
+        jbyteArray rootModuleNameUtf8,
+        jobjectArray moduleNamesUtf8,
+        jobjectArray bytecodeArrays,
+        jobject hostRegistry,
+        jobject hostContext,
+        jlong maxRuntimeNanos,
+        jlong maxInterruptChecks,
+        jlong maxHostCalls,
+        jlong maxHostOutputBytes,
+        jlong maxMemoryBytes,
+        jint libraryMask
+    )
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return executeImpl(
+                    env,
+                    bindingClass,
+                    rootModuleNameUtf8,
+                    moduleNamesUtf8,
+                    bytecodeArrays,
+                    hostRegistry,
+                    hostContext,
+                    maxRuntimeNanos,
+                    maxInterruptChecks,
+                    maxHostCalls,
+                    maxHostOutputBytes,
+                    maxMemoryBytes,
+                    libraryMask
                 );
             }
         );
@@ -4024,7 +4577,48 @@ extern "C"
         try
         {
             return createInstanceImpl(
-                env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, globalNamesUtf8, globalValues, maxMemoryBytes
+                env,
+                rootModuleNameUtf8,
+                moduleNamesUtf8,
+                bytecodeArrays,
+                hostRegistry,
+                globalNamesUtf8,
+                globalValues,
+                maxMemoryBytes,
+                ALL_BUILTIN_LIBRARIES
+            );
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return 0;
+    }
+
+    JNIEXPORT jlong JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_createInstanceWithLibraries(
+        JNIEnv* env,
+        jclass,
+        jbyteArray rootModuleNameUtf8,
+        jobjectArray moduleNamesUtf8,
+        jobjectArray bytecodeArrays,
+        jobject hostRegistry,
+        jobjectArray globalNamesUtf8,
+        jobjectArray globalValues,
+        jlong maxMemoryBytes,
+        jint libraryMask
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return createInstanceImpl(
+                env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, globalNamesUtf8, globalValues, maxMemoryBytes, libraryMask
             );
         }
         catch (const std::exception& exception)
@@ -4173,5 +4767,117 @@ extern "C"
     {
         using namespace leawind::luau;
         delete reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+    }
+
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_gc(JNIEnv* env, jclass, jlong handle, jint operation, jint data)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return gcImpl(env, handle, operation, data);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return -1;
+    }
+
+    /**
+     * Resolves the lua_CompileConstant pointer of one callback invocation. The setters are only
+     * reachable from inside a callback, so the thread local context is the only owner of the strings
+     * a callback stores and it outlives luau_compile.
+     */
+    lua_CompileConstant* compileConstantPointer(JNIEnv* env, jlong constantHandle)
+    {
+        using namespace leawind::luau;
+
+        if (activeCompileCallbacks == nullptr)
+        {
+            throwIllegalStateException(env, "A compile constant can only be set while a compile option callback runs");
+            return nullptr;
+        }
+        if (constantHandle == 0)
+        {
+            throwIllegalStateException(env, "Compile constant handle is null");
+            return nullptr;
+        }
+        return reinterpret_cast<lua_CompileConstant*>(static_cast<intptr_t>(constantHandle));
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantNil(JNIEnv* env, jclass, jlong constantHandle)
+    {
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant != nullptr)
+            luau_set_compile_constant_nil(constant);
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantBoolean(JNIEnv* env, jclass, jlong constantHandle, jboolean value)
+    {
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant != nullptr)
+            luau_set_compile_constant_boolean(constant, value != 0 ? 1 : 0);
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantNumber(JNIEnv* env, jclass, jlong constantHandle, jdouble value)
+    {
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant != nullptr)
+            luau_set_compile_constant_number(constant, value);
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantVector(
+        JNIEnv* env,
+        jclass,
+        jlong constantHandle,
+        jfloat x,
+        jfloat y,
+        jfloat z,
+        jfloat w
+    )
+    {
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant != nullptr)
+            luau_set_compile_constant_vector(constant, x, y, z, w);
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantVectord(
+        JNIEnv* env,
+        jclass,
+        jlong constantHandle,
+        jdouble x,
+        jdouble y,
+        jdouble z,
+        jdouble w
+    )
+    {
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant != nullptr)
+            luau_set_compile_constant_vectord(constant, x, y, z, w);
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantString(JNIEnv* env, jclass, jlong constantHandle, jbyteArray valueUtf8)
+    {
+        using namespace leawind::luau;
+
+        lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
+        if (constant == nullptr)
+            return;
+
+        std::string value = getUtf8Bytes(env, valueUtf8);
+        if (env->ExceptionCheck())
+            return;
+        activeCompileCallbacks->ownedStrings.push_back(std::move(value));
+        const std::string& owned = activeCompileCallbacks->ownedStrings.back();
+        luau_set_compile_constant_string(constant, owned.data(), owned.size());
     }
 }

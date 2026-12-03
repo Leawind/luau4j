@@ -6,12 +6,17 @@ import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Configuration fixed for the lifetime of one isolated Luau VM.
  *
  * <p>The limit bounds the VM's own heap: an allocation that would exceed it fails the invocation
- * with {@link ExecutionResult.LimitExceeded.Kind#MEMORY}.
+ * with {@link ExecutionResult.LimitExceeded.Kind#MEMORY}. The runtime installs the allocator that
+ * accounts for that heap, and an allocation the VM makes through it is counted byte by byte. Luau
+ * also offers a memory cage ({@code lua_setmemorycage}) for embedders that place the VM heap in a
+ * separately managed arena; that entry point is not exposed because cage allocations bypass this
+ * accounting and would let the VM grow past the limit while the runtime still reports success.
  *
  * <p>Every global in {@code globals} is pushed into a fresh VM while it is created, and the sandbox
  * freezes the global table afterwards, so a script reads them by name and the table that holds them
@@ -24,21 +29,27 @@ import java.util.Objects;
  * <p>A global can be configured only when the host contract the program was compiled with declares
  * it; a name the contract does not declare is rejected instead of being pushed into the VM.
  *
+ * <p>The VM opens the standard libraries in {@code libraries} and no others. A closed library is
+ * absent from the global table, so a script that reaches for it reads nil; the sandbox still
+ * freezes the libraries that were opened.
+ *
  * @param maxMemoryBytes the hard heap limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
  *     #MAX_MEMORY_BYTES}
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
+ * @param libraries the standard libraries the VM opens, empty for none
  */
-public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> globals) {
+public record InstanceConfig(
+    long maxMemoryBytes, Map<String, LuauMember> globals, Set<StandardLibrary> libraries) {
   /** The smallest heap limit a VM accepts: 16 MiB. */
   public static final long MIN_MEMORY_BYTES = 16L * 1024 * 1024;
 
   /** The largest heap limit a VM accepts: 1 GiB. */
   public static final long MAX_MEMORY_BYTES = 1024L * 1024 * 1024;
 
-  /** The default configuration: a 64 MiB VM heap limit and no globals. */
+  /** The default configuration: a 64 MiB VM heap limit, no globals and every standard library. */
   public static final InstanceConfig DEFAULT = new InstanceConfig(64L * 1024 * 1024, Map.of());
 
-  /** Rejects a heap limit outside the supported range and globals the VM cannot expose. */
+  /** Rejects a heap limit outside the supported range, globals the VM cannot expose and null. */
   public InstanceConfig {
     if (maxMemoryBytes < MIN_MEMORY_BYTES || maxMemoryBytes > MAX_MEMORY_BYTES) {
       throw new IllegalArgumentException(
@@ -57,14 +68,25 @@ public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> global
       }
     }
     globals = Map.copyOf(globals);
+    libraries = Set.copyOf(Objects.requireNonNull(libraries, "libraries"));
   }
 
   /**
-   * Configures a VM heap limit and no globals.
+   * Configures a VM heap limit, no globals and every standard library.
    *
    * @param maxMemoryBytes the hard heap limit in bytes
    */
   public InstanceConfig(long maxMemoryBytes) {
     this(maxMemoryBytes, Map.of());
+  }
+
+  /**
+   * Configures a VM heap limit and the given globals with every standard library open.
+   *
+   * @param maxMemoryBytes the hard heap limit in bytes
+   * @param globals the values the VM exposes as globals
+   */
+  public InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> globals) {
+    this(maxMemoryBytes, globals, StandardLibrary.ALL);
   }
 }

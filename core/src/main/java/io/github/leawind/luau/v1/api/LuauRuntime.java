@@ -8,20 +8,22 @@ import io.github.leawind.luau.internal.loader.RuntimeProperties;
 import io.github.leawind.luau.internal.validation.ModuleNames;
 import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
 import io.github.leawind.luau.v1.api.compile.CompilationResult;
+import io.github.leawind.luau.v1.api.compile.CompileOptions;
 import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
  * Entry point for compiling and executing sandboxed Luau code.
  *
- * <p>The runtime holds no state: compilation is a pure function of its sources and the host
- * contract, and every {@link ScriptInstance} owns its own VM. There is nothing to configure, so
- * there is no runtime instance to obtain.
+ * <p>The runtime holds no state: compilation is a pure function of its sources, the host contract
+ * and the {@link CompileOptions}, and every {@link ScriptInstance} owns its own VM. There is
+ * nothing to configure, so there is no runtime instance to obtain.
  *
  * <p>The native library is loaded and verified on first use. A platform this build does not bundle,
  * and a library that fails size or digest verification, fail the call with an unchecked exception
@@ -60,6 +62,18 @@ public final class LuauRuntime {
   }
 
   /**
+   * Compiles one source text under the default chunk name with explicit options.
+   *
+   * @param source the Luau source text
+   * @param options the options the compilation runs with
+   * @return the compilation result
+   * @throws NullPointerException if an argument is null
+   */
+  public static CompilationResult compile(String source, CompileOptions options) {
+    return compile("main", source, options);
+  }
+
+  /**
    * Compiles one in-memory Luau chunk.
    *
    * <p>Syntax, type and compile errors are returned as diagnostics rather than thrown.
@@ -73,9 +87,28 @@ public final class LuauRuntime {
    * @throws NullPointerException if an argument is null
    */
   public static CompilationResult compile(String chunkName, String source) {
+    return compile(chunkName, source, CompileOptions.DEFAULT);
+  }
+
+  /**
+   * Compiles one in-memory Luau chunk with explicit options.
+   *
+   * <p>Syntax, type and compile errors are returned as diagnostics rather than thrown.
+   *
+   * @param chunkName the logical module name of the chunk, which is also the name its export table
+   *     and breakpoints use
+   * @param source the Luau source text, at most 1 MiB once encoded as UTF-8
+   * @param options the options the compilation runs with
+   * @return the compilation result
+   * @throws IllegalArgumentException if the chunk name is not a valid logical module name, or the
+   *     source is not well-formed UTF-16 or exceeds the size limit
+   * @throws NullPointerException if an argument is null
+   */
+  public static CompilationResult compile(String chunkName, String source, CompileOptions options) {
     ModuleNames.requireValid(chunkName);
     Objects.requireNonNull(source, "source");
-    return compile(chunkName, Map.of(chunkName, source));
+    Objects.requireNonNull(options, "options");
+    return compile(chunkName, Map.of(chunkName, source), HostContract.of(), options);
   }
 
   /**
@@ -90,7 +123,24 @@ public final class LuauRuntime {
    * @throws NullPointerException if an argument, a key or a value is null
    */
   public static CompilationResult compile(String rootModuleName, Map<String, String> sources) {
-    return compile(rootModuleName, sources, HostContract.of());
+    return compile(rootModuleName, sources, CompileOptions.DEFAULT);
+  }
+
+  /**
+   * Compiles a closed set of in-memory source modules without host modules, with explicit options.
+   *
+   * @param rootModuleName the module the program starts from
+   * @param sources the source text of every module, keyed by its logical name
+   * @param options the options the compilation runs with
+   * @return the compilation result
+   * @throws IllegalArgumentException if a name is not a valid logical module name, the source set
+   *     is empty, more than 64 modules are compiled, a single source exceeds 1 MiB, the sources
+   *     together exceed 4 MiB, or the root module is not a key of {@code sources}
+   * @throws NullPointerException if an argument, a key, a value or {@code options} is null
+   */
+  public static CompilationResult compile(
+      String rootModuleName, Map<String, String> sources, CompileOptions options) {
+    return compile(rootModuleName, sources, HostContract.of(), options);
   }
 
   /**
@@ -113,9 +163,34 @@ public final class LuauRuntime {
    */
   public static CompilationResult compile(
       String rootModuleName, Map<String, String> sources, List<HostModule> hostModules) {
+    return compile(rootModuleName, sources, hostModules, CompileOptions.DEFAULT);
+  }
+
+  /**
+   * Compiles source modules together with an explicit set of typed host modules, with explicit
+   * options.
+   *
+   * @param rootModuleName the module the program starts from
+   * @param sources the source text of every source module, keyed by its logical name
+   * @param hostModules the host modules the program may require
+   * @param options the options the compilation runs with
+   * @return the compilation result
+   * @throws IllegalArgumentException if a name is not a valid logical module name, the source set
+   *     is empty, source and host modules together exceed 64, a single source or host declaration
+   *     exceeds 1 MiB, the sources together exceed 4 MiB, a host module name is duplicated, a host
+   *     and a source module share a name, or the root module is not a key of {@code sources}
+   * @throws NullPointerException if an argument, a key, a value, a list element or {@code options}
+   *     is null
+   */
+  public static CompilationResult compile(
+      String rootModuleName,
+      Map<String, String> sources,
+      List<HostModule> hostModules,
+      CompileOptions options) {
     Objects.requireNonNull(hostModules, "hostModules");
+    Objects.requireNonNull(options, "options");
     return compile(
-        rootModuleName, sources, HostContract.of(hostModules.toArray(HostModule[]::new)));
+        rootModuleName, sources, HostContract.of(hostModules.toArray(HostModule[]::new)), options);
   }
 
   /**
@@ -138,9 +213,40 @@ public final class LuauRuntime {
    */
   public static CompilationResult compile(
       String rootModuleName, Map<String, String> sources, HostContract contract) {
+    return compile(rootModuleName, sources, contract, CompileOptions.DEFAULT);
+  }
+
+  /**
+   * Compiles source modules against an explicit host contract and with explicit options.
+   *
+   * <p>The contract contributes both the host modules the program may require and the types of the
+   * globals it may read. Those globals are supplied per VM through an {@link
+   * io.github.leawind.luau.v1.api.runtime.InstanceConfig}, and a VM rejects a global the contract
+   * does not declare.
+   *
+   * <p>The options apply to every source module of the program.
+   *
+   * @param rootModuleName the module the program starts from
+   * @param sources the source text of every source module, keyed by its logical name
+   * @param contract the host modules and global types the program compiles against
+   * @param options the options the compilation runs with
+   * @return the compilation result
+   * @throws IllegalArgumentException if a name is not a valid logical module name, the source set
+   *     is empty, source and host modules together exceed 64, a single source or host declaration
+   *     exceeds 1 MiB, the sources together exceed 4 MiB, a host module name is duplicated, a host
+   *     and a source module share a name, or the root module is not a key of {@code sources}
+   * @throws NullPointerException if an argument, a key, a value, a module or {@code options} is
+   *     null
+   */
+  public static CompilationResult compile(
+      String rootModuleName,
+      Map<String, String> sources,
+      HostContract contract,
+      CompileOptions options) {
     ModuleNames.requireValid(rootModuleName);
     Objects.requireNonNull(sources, "sources");
     Objects.requireNonNull(contract, "contract");
+    Objects.requireNonNull(options, "options");
     List<HostModule> hostModules = contract.modules();
     if (sources.isEmpty()) {
       throw new IllegalArgumentException("At least one source module is required");
@@ -257,7 +363,24 @@ public final class LuauRuntime {
       byte[][] bytecodes = new byte[sourcesUtf8.length][];
       for (index = 0; index < sourcesUtf8.length; ++index) {
         try {
-          bytecodes[index] = NativeBindings.compile(moduleNamesUtf8[index], sourcesUtf8[index]);
+          bytecodes[index] =
+              NativeBindings.compileWithOptions(
+                  moduleNamesUtf8[index],
+                  sourcesUtf8[index],
+                  options.optimizationLevel(),
+                  options.debugLevel(),
+                  options.typeInfoLevel(),
+                  options.coverageLevel(),
+                  encodeOrNull(options.vectorLib()),
+                  encodeOrNull(options.vectorCtor()),
+                  encodeOrNull(options.vectorType()),
+                  options.vectorPrecision(),
+                  encodeAll(options.mutableGlobals()),
+                  encodeAll(options.userdataTypes()),
+                  encodeAll(options.librariesWithKnownMembers()),
+                  options.libraryMemberTypeCallback().orElse(null),
+                  options.libraryMemberConstantCallback().orElse(null),
+                  encodeAll(options.disabledBuiltins()));
         } catch (NativeLuauException exception) {
           String moduleName = new String(moduleNamesUtf8[index], StandardCharsets.UTF_8);
           return CompilationResult.failure(
@@ -270,5 +393,17 @@ public final class LuauRuntime {
       return CompilationResult.failure(
           List.of(CompilationDiagnostic.compileError(rootModuleName, exception.getMessage())));
     }
+  }
+
+  private static byte[] encodeOrNull(Optional<String> value) {
+    return value.map(text -> text.getBytes(StandardCharsets.UTF_8)).orElse(null);
+  }
+
+  private static byte[][] encodeAll(List<String> values) {
+    byte[][] encoded = new byte[values.size()][];
+    for (int index = 0; index < encoded.length; ++index) {
+      encoded[index] = values.get(index).getBytes(StandardCharsets.UTF_8);
+    }
+    return encoded;
   }
 }
