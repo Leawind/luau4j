@@ -71,6 +71,10 @@ The root module must return a table. `initialize()` runs its top-level code once
 `invokeExport(name, arguments)` then calls a function from it.
 
 Scripts reach Java code only through a `HostModule` the host grants.
+The host hands a script behaviour as well as data.
+A host table carries methods, and its metatable defines arithmetic, comparison, `__tostring`, `__len` and `__call`.
+`InstanceConfig` places globals in an instance, so every module in a script reaches the same API without passing it along.
+What a script hands back to the host is data.
 Every type and member is documented in the javadoc that ships with the release.
 
 ## Third-party notices
