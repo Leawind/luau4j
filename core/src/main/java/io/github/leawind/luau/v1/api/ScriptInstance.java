@@ -35,6 +35,12 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * invocation faults the instance, which then rejects every call until it is reset or closed. A
  * debugger pause keeps the invoked coroutine alive and makes the instance reject other calls
  * meanwhile.
+ *
+ * <p>Every invocation runs under the {@link ExecutionBudget} passed to it and reports its own
+ * usage. A host that lets initialization and export calls share one allowance accumulates their
+ * {@link ExecutionMetrics} and passes the remainder, computed with {@link
+ * ExecutionBudget#remainingAfter}, to the next call. A paused invocation keeps its own remaining
+ * budget, and resuming it reports the whole invocation.
  */
 public final class ScriptInstance implements AutoCloseable {
   private final Thread ownerThread;
@@ -54,7 +60,6 @@ public final class ScriptInstance implements AutoCloseable {
   private boolean running;
   private PausedOperation pausedOperation;
   private HostCallContext pausedHostContext;
-  private ExecutionScope pausedScope;
   private PauseInfo pauseInfo;
 
   ScriptInstance(
@@ -135,41 +140,16 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    */
   public synchronized ExecutionResult execute(HostCallContext hostContext, ExecutionBudget budget) {
-    return executeInternal(hostContext, budget, null);
+    return executeInternal(hostContext, budget);
   }
 
-  /**
-   * Runs the root chunk once as part of a logical operation with a shared budget.
-   *
-   * <p>Only the budget that remains in the scope is applied. When the scope is already exhausted,
-   * the call returns a {@link ExecutionResult.LimitExceeded} result without entering Luau and
-   * faults the instance.
-   *
-   * @param hostContext the capabilities passed to every host call of this invocation
-   * @param scope the operation whose remaining budget this invocation consumes
-   * @return the execution result
-   */
-  public synchronized ExecutionResult execute(HostCallContext hostContext, ExecutionScope scope) {
-    return executeInternal(hostContext, null, scope);
-  }
-
-  private ExecutionResult executeInternal(
-      HostCallContext hostContext, ExecutionBudget budget, ExecutionScope scope) {
+  private ExecutionResult executeInternal(HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
-    if (scope == null) {
-      Objects.requireNonNull(budget, "budget");
-    }
+    Objects.requireNonNull(budget, "budget");
     if (initialized) {
       throw new IllegalStateException("Use invokeExport after the instance is initialized");
-    }
-
-    ExecutionBudget effectiveBudget = effectiveBudget(budget, scope);
-    if (effectiveBudget == null) {
-      ExecutionResult result = scope.exhaustedResult();
-      acceptInvocationResult(result, PausedOperation.EXECUTE, hostContext, scope);
-      return result;
     }
 
     beginInvocation();
@@ -179,12 +159,11 @@ public final class ScriptInstance implements AutoCloseable {
               NativeBindings.executeInstance(
                   nativeHandle,
                   hostContext,
-                  effectiveBudget.maxRuntimeNanos(),
-                  effectiveBudget.maxInterruptChecks(),
-                  effectiveBudget.maxHostCalls(),
-                  effectiveBudget.maxHostOutputBytes()));
-      result = applyScope(result, scope);
-      acceptInvocationResult(result, PausedOperation.EXECUTE, hostContext, scope);
+                  budget.maxRuntimeNanos(),
+                  budget.maxInterruptChecks(),
+                  budget.maxHostCalls(),
+                  budget.maxHostOutputBytes()));
+      acceptInvocationResult(result, PausedOperation.EXECUTE, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
       faulted = true;
@@ -235,42 +214,16 @@ public final class ScriptInstance implements AutoCloseable {
    */
   public synchronized ExecutionResult initialize(
       HostCallContext hostContext, ExecutionBudget budget) {
-    return initializeInternal(hostContext, budget, null);
+    return initializeInternal(hostContext, budget);
   }
 
-  /**
-   * Initializes the instance as part of a logical operation with a shared budget.
-   *
-   * <p>Only the budget that remains in the scope is applied. When the scope is already exhausted,
-   * the call returns a {@link ExecutionResult.LimitExceeded} result without entering Luau and
-   * faults the instance.
-   *
-   * @param hostContext the capabilities passed to every host call of the invocation
-   * @param scope the operation whose remaining budget this invocation consumes
-   * @return the execution result
-   */
-  public synchronized ExecutionResult initialize(
-      HostCallContext hostContext, ExecutionScope scope) {
-    return initializeInternal(hostContext, null, scope);
-  }
-
-  private ExecutionResult initializeInternal(
-      HostCallContext hostContext, ExecutionBudget budget, ExecutionScope scope) {
+  private ExecutionResult initializeInternal(HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
-    if (scope == null) {
-      Objects.requireNonNull(budget, "budget");
-    }
+    Objects.requireNonNull(budget, "budget");
     if (initialized) {
       throw new IllegalStateException("Script instance is already initialized");
-    }
-
-    ExecutionBudget effectiveBudget = effectiveBudget(budget, scope);
-    if (effectiveBudget == null) {
-      ExecutionResult result = scope.exhaustedResult();
-      acceptInvocationResult(result, PausedOperation.INITIALIZE, hostContext, scope);
-      return result;
     }
 
     beginInvocation();
@@ -280,12 +233,11 @@ public final class ScriptInstance implements AutoCloseable {
               NativeBindings.initializeInstance(
                   nativeHandle,
                   hostContext,
-                  effectiveBudget.maxRuntimeNanos(),
-                  effectiveBudget.maxInterruptChecks(),
-                  effectiveBudget.maxHostCalls(),
-                  effectiveBudget.maxHostOutputBytes()));
-      result = applyScope(result, scope);
-      acceptInvocationResult(result, PausedOperation.INITIALIZE, hostContext, scope);
+                  budget.maxRuntimeNanos(),
+                  budget.maxInterruptChecks(),
+                  budget.maxHostCalls(),
+                  budget.maxHostOutputBytes()));
+      acceptInvocationResult(result, PausedOperation.INITIALIZE, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
       faulted = true;
@@ -367,56 +319,19 @@ public final class ScriptInstance implements AutoCloseable {
    */
   public synchronized ExecutionResult invokeExport(
       String name, List<LuauValue> arguments, HostCallContext hostContext, ExecutionBudget budget) {
-    return invokeExportInternal(name, arguments, hostContext, budget, null);
-  }
-
-  /**
-   * Invokes an exported function as part of a logical operation with a shared budget.
-   *
-   * <p>Only the budget that remains in the scope is applied. When the scope is already exhausted,
-   * the call returns a {@link ExecutionResult.LimitExceeded} result without entering Luau and
-   * faults the instance.
-   *
-   * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order; a table among them may carry host functions
-   *     and a metatable
-   * @param hostContext the capabilities passed to every host call of this invocation
-   * @param scope the operation whose remaining budget this invocation consumes
-   * @return the execution result
-   * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
-   *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing or
-   *     paused
-   * @throws NullPointerException if an argument is null or {@code arguments} contains null
-   */
-  public synchronized ExecutionResult invokeExport(
-      String name, List<LuauValue> arguments, HostCallContext hostContext, ExecutionScope scope) {
-    return invokeExportInternal(name, arguments, hostContext, null, scope);
+    return invokeExportInternal(name, arguments, hostContext, budget);
   }
 
   private ExecutionResult invokeExportInternal(
-      String name,
-      List<LuauValue> arguments,
-      HostCallContext hostContext,
-      ExecutionBudget budget,
-      ExecutionScope scope) {
+      String name, List<LuauValue> arguments, HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
     checkUsable();
     validateExportName(name);
     Objects.requireNonNull(arguments, "arguments");
     Objects.requireNonNull(hostContext, "hostContext");
-    if (scope == null) {
-      Objects.requireNonNull(budget, "budget");
-    }
+    Objects.requireNonNull(budget, "budget");
     if (!initialized) {
       throw new IllegalStateException("Script instance is not initialized");
-    }
-
-    ExecutionBudget effectiveBudget = effectiveBudget(budget, scope);
-    if (effectiveBudget == null) {
-      ExecutionResult result = scope.exhaustedResult();
-      acceptInvocationResult(result, PausedOperation.INVOKE_EXPORT, hostContext, scope);
-      return result;
     }
 
     var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
@@ -429,12 +344,11 @@ public final class ScriptInstance implements AutoCloseable {
                   name.getBytes(StandardCharsets.UTF_8),
                   nativeArguments,
                   hostContext,
-                  effectiveBudget.maxRuntimeNanos(),
-                  effectiveBudget.maxInterruptChecks(),
-                  effectiveBudget.maxHostCalls(),
-                  effectiveBudget.maxHostOutputBytes()));
-      result = applyScope(result, scope);
-      acceptInvocationResult(result, PausedOperation.INVOKE_EXPORT, hostContext, scope);
+                  budget.maxRuntimeNanos(),
+                  budget.maxInterruptChecks(),
+                  budget.maxHostCalls(),
+                  budget.maxHostOutputBytes()));
+      acceptInvocationResult(result, PausedOperation.INVOKE_EXPORT, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
       faulted = true;
@@ -660,14 +574,12 @@ public final class ScriptInstance implements AutoCloseable {
 
     PausedOperation operation = pausedOperation;
     HostCallContext hostContext = pausedHostContext;
-    ExecutionScope scope = pausedScope;
     beginInvocation();
     try {
       ExecutionResult result =
           NativeResultDecoder.decodeExecutionResult(
               NativeBindings.resumeInstance(nativeHandle, hostContext, stepMode));
-      result = applyScope(result, scope);
-      acceptInvocationResult(result, operation, hostContext, scope);
+      acceptInvocationResult(result, operation, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
       faulted = true;
@@ -692,21 +604,16 @@ public final class ScriptInstance implements AutoCloseable {
       clearPause();
       throw new LinkageError("Native debugger termination returned an invalid result");
     }
-    result = applyScope(result, pausedScope);
     faulted = true;
     clearPause();
     return result;
   }
 
   private void acceptInvocationResult(
-      ExecutionResult result,
-      PausedOperation operation,
-      HostCallContext hostContext,
-      ExecutionScope scope) {
+      ExecutionResult result, PausedOperation operation, HostCallContext hostContext) {
     if (result instanceof ExecutionResult.Paused paused) {
       pausedOperation = operation;
       pausedHostContext = hostContext;
-      pausedScope = scope;
       pauseInfo = paused.pauseInfo();
       return;
     }
@@ -724,42 +631,7 @@ public final class ScriptInstance implements AutoCloseable {
   private void clearPause() {
     pausedOperation = null;
     pausedHostContext = null;
-    pausedScope = null;
     pauseInfo = null;
-  }
-
-  private static ExecutionBudget effectiveBudget(ExecutionBudget budget, ExecutionScope scope) {
-    return scope == null ? budget : scope.remainingBudget();
-  }
-
-  private static ExecutionResult applyScope(ExecutionResult result, ExecutionScope scope) {
-    if (scope == null) {
-      return result;
-    }
-    if (result instanceof ExecutionResult.Paused) {
-      return withMetrics(result, scope.aggregate(result.metrics()));
-    }
-    scope.consume(result.metrics());
-    return withMetrics(result, scope.metrics());
-  }
-
-  private static ExecutionResult withMetrics(ExecutionResult result, ExecutionMetrics metrics) {
-    if (result instanceof ExecutionResult.Completed completed) {
-      return new ExecutionResult.Completed(completed.values(), metrics);
-    }
-    if (result instanceof ExecutionResult.Paused paused) {
-      return new ExecutionResult.Paused(paused.pauseInfo(), metrics);
-    }
-    if (result instanceof ExecutionResult.RuntimeFailed failed) {
-      return new ExecutionResult.RuntimeFailed(failed.message(), metrics);
-    }
-    if (result instanceof ExecutionResult.LimitExceeded exceeded) {
-      return new ExecutionResult.LimitExceeded(exceeded.kind(), exceeded.message(), metrics);
-    }
-    if (result instanceof ExecutionResult.Terminated terminated) {
-      return new ExecutionResult.Terminated(terminated.message(), metrics);
-    }
-    throw new LinkageError("Unknown execution result type: " + result.getClass());
   }
 
   private static void validateExportName(String name) {

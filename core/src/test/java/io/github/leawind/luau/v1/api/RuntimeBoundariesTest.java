@@ -36,7 +36,7 @@ class RuntimeBoundariesTest {
   }
 
   @Test
-  void initializationAndExportShareOneBudget() {
+  void hostAccumulatesMetricsToShareOneBudgetAcrossCalls() {
     HostModule host =
         new HostModule(
             "boundary/host@1",
@@ -69,13 +69,21 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       var budget = new ExecutionBudget(Duration.ofSeconds(1), 1_000_000, 2, 1024);
-      ExecutionScope scope = new ExecutionScope(budget);
-      assertInstanceOf(
-          ExecutionResult.Completed.class, instance.initialize(HostCallContext.empty(), scope));
-      var result = instance.invokeExport("cast", List.of(), HostCallContext.empty(), scope);
-      var exceeded = assertInstanceOf(ExecutionResult.LimitExceeded.class, result);
+      var initialized =
+          assertInstanceOf(
+              ExecutionResult.Completed.class,
+              instance.initialize(HostCallContext.empty(), budget));
+      assertEquals(2, initialized.metrics().hostCalls());
+
+      var remaining = budget.remainingAfter(initialized.metrics()).orElseThrow();
+      assertEquals(0, remaining.maxHostCalls());
+
+      var exceeded =
+          assertInstanceOf(
+              ExecutionResult.LimitExceeded.class,
+              instance.invokeExport("cast", List.of(), HostCallContext.empty(), remaining));
       assertEquals(ExecutionResult.LimitExceeded.Kind.HOST_CALLS, exceeded.kind());
-      assertEquals(3, exceeded.metrics().hostCalls());
+      assertEquals(3, initialized.metrics().plus(exceeded.metrics()).hostCalls());
     }
   }
 
@@ -173,7 +181,7 @@ class RuntimeBoundariesTest {
   }
 
   @Test
-  void sharedBudgetSurvivesDebuggerPauseWithoutDoubleCounting() {
+  void resumingAPausedInvocationReportsItsWholeUsage() {
     HostModule host =
         new HostModule(
             "boundary/host@1",
@@ -205,22 +213,20 @@ class RuntimeBoundariesTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      ExecutionScope scope =
-          new ExecutionScope(new ExecutionBudget(Duration.ofSeconds(1), 1_000_000, 2, 1024));
-      assertInstanceOf(
-          ExecutionResult.Completed.class, instance.initialize(HostCallContext.empty(), scope));
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       assertEquals(7, instance.debugger().setBreakpoint("main", 7).resolvedLine());
 
+      var budget = new ExecutionBudget(Duration.ofSeconds(1), 1_000_000, 1, 1024);
       var paused =
           assertInstanceOf(
               ExecutionResult.Paused.class,
-              instance.invokeExport("run", List.of(), HostCallContext.empty(), scope));
-      assertEquals(2, paused.metrics().hostCalls());
+              instance.invokeExport("run", List.of(), HostCallContext.empty(), budget));
+      assertEquals(1, paused.metrics().hostCalls());
 
       var exceeded =
           assertInstanceOf(ExecutionResult.LimitExceeded.class, instance.debugger().resume());
       assertEquals(ExecutionResult.LimitExceeded.Kind.HOST_CALLS, exceeded.kind());
-      assertEquals(3, exceeded.metrics().hostCalls());
+      assertEquals(2, exceeded.metrics().hostCalls());
     }
   }
 
@@ -580,6 +586,42 @@ class RuntimeBoundariesTest {
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("get", List.of()));
       assertEquals(List.of(new LuauArray(List.of())), empty.values());
+    }
+  }
+
+  @Test
+  void hostSkipsTheNextCallOnceTheBudgetIsExhausted() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            """
+            return {
+                spin = function()
+                    while true do end
+                end,
+            }
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      var budget = new ExecutionBudget(Duration.ofMillis(200), Long.MAX_VALUE);
+      var initialized =
+          assertInstanceOf(
+              ExecutionResult.Completed.class,
+              instance.initialize(HostCallContext.empty(), budget));
+
+      var remaining = budget.remainingAfter(initialized.metrics()).orElseThrow();
+      var exceeded =
+          assertInstanceOf(
+              ExecutionResult.LimitExceeded.class,
+              instance.invokeExport("spin", List.of(), HostCallContext.empty(), remaining));
+      assertEquals(ExecutionResult.LimitExceeded.Kind.RUNTIME, exceeded.kind());
+
+      var consumed = initialized.metrics().plus(exceeded.metrics());
+      // A budget cannot express a zero runtime, so the caller detects exhaustion and skips the
+      // next call instead of invoking with an empty remainder.
+      assertTrue(budget.remainingAfter(consumed).isEmpty());
     }
   }
 
