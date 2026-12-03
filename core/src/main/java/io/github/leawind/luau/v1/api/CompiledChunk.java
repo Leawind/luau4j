@@ -140,6 +140,10 @@ public final class CompiledChunk implements AutoCloseable {
   /**
    * Executes the root module in a fresh VM with explicit host capabilities and limits.
    *
+   * <p>A program that yields returns an {@link ExecutionResult.Yielded} result, but this VM is
+   * discarded afterwards, so a suspended invocation that has to continue belongs to an instance
+   * created by {@link #createInstance()}.
+   *
    * @param hostContext the capabilities passed to every host call of this execution
    * @param budget the limits for this execution
    * @return the execution result

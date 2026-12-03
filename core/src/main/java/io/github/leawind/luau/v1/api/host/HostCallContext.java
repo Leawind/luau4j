@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * Luau values.
  *
  * <p>A context belongs to one invocation and is passed unchanged to every host function that
- * invocation calls, including calls it makes after a debugger pause. The registered capabilities
- * are fixed at build time; the output byte count may be updated from any thread.
+ * invocation calls, including calls it makes after a script yield or a debugger pause. The
+ * registered capabilities are fixed at build time; the output byte count may be updated from any
+ * thread.
  */
 public final class HostCallContext {
   private final Map<Class<?>, Object> capabilities;
