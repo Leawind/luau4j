@@ -1,16 +1,32 @@
 package io.github.leawind.luau.internal.jni;
 
+import io.github.leawind.luau.v1.api.value.LuauTable;
+
 public record NativeValue(
     int kind,
     boolean booleanValue,
     double numberValue,
     byte[] bytes,
     NativeValue[] elements,
-    byte[][] keysUtf8) {
+    byte[][] keysUtf8,
+    LuauTable metatable) {
   public NativeValue {
     bytes = bytes == null ? null : bytes.clone();
     elements = elements == null ? null : elements.clone();
     keysUtf8 = deepClone(keysUtf8);
+    if (metatable != null && kind != NativeValueCodec.TABLE_KIND) {
+      throw new IllegalArgumentException("Only tables carry a metatable");
+    }
+  }
+
+  public NativeValue(
+      int kind,
+      boolean booleanValue,
+      double numberValue,
+      byte[] bytes,
+      NativeValue[] elements,
+      byte[][] keysUtf8) {
+    this(kind, booleanValue, numberValue, bytes, elements, keysUtf8, null);
   }
 
   @Override

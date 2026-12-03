@@ -17,7 +17,7 @@ class NativeValueCodecTest {
   @Test
   void preservesUtf8TableKeysWithoutSharingInternalArrays() {
     LuauValue original =
-        new LuauTable(
+        LuauTable.of(
             Map.of("emoji😀\0", new LuauArray(List.of(new LuauString(""), new LuauBoolean(true)))));
 
     NativeValue[] encoded = NativeValueCodec.toNativeValues(List.of(original));
@@ -29,9 +29,9 @@ class NativeValueCodecTest {
 
   @Test
   void rejectsDeepAndOversizedValueGraphs() {
-    LuauValue deep = new LuauTable(Map.of());
+    LuauValue deep = LuauTable.of(Map.of());
     for (int depth = 0; depth < 34; ++depth) {
-      deep = new LuauTable(Map.of("child", deep));
+      deep = LuauTable.of(Map.of("child", deep));
     }
     LuauValue tooDeep = deep;
 

@@ -1,10 +1,11 @@
 package io.github.leawind.luau.benchmarks;
 
+import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
+import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Script text, host modules and arguments the benchmarks share, so they measure the same program.
@@ -76,7 +77,9 @@ final class Fixtures {
         HOST_MODULE_NAME,
         "1",
         "return (nil :: any) :: { noop: () -> number }",
-        () -> Map.of("noop", (context, arguments) -> List.of(new LuauNumber(0))));
+        () ->
+            LuauTable.of(
+                "noop", (HostFunction) (context, arguments) -> List.of(new LuauNumber(0))));
   }
 
   static List<LuauValue> numbers(double... values) {

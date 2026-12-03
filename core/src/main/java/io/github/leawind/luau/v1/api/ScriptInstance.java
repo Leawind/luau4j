@@ -40,6 +40,7 @@ public final class ScriptInstance implements AutoCloseable {
   private final long maxMemoryBytes;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
+  private NativeHostRegistry hostRegistry;
   private long nativeHandle;
   private boolean faulted;
   private boolean initialized;
@@ -62,12 +63,13 @@ public final class ScriptInstance implements AutoCloseable {
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     this.maxMemoryBytes = maxMemoryBytes;
     this.ownerThread = Thread.currentThread();
+    this.hostRegistry = NativeHostRegistry.create(this.hostModules);
     this.nativeHandle =
         NativeBindings.createInstance(
             this.rootModuleNameUtf8,
             this.moduleNamesUtf8,
             this.bytecodes,
-            NativeHostRegistry.create(this.hostModules),
+            this.hostRegistry,
             maxMemoryBytes);
     this.debugger = new ScriptDebugger(this);
   }
@@ -392,6 +394,7 @@ public final class ScriptInstance implements AutoCloseable {
     }
 
     var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
+    hostRegistry.registerValues(arguments);
     beginInvocation();
     try {
       ExecutionResult result =
@@ -474,15 +477,13 @@ public final class ScriptInstance implements AutoCloseable {
     var writeLock = nativeHandleLock.writeLock();
     writeLock.lock();
     try {
+      NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
       long replacement =
           NativeBindings.createInstance(
-              rootModuleNameUtf8,
-              moduleNamesUtf8,
-              bytecodes,
-              NativeHostRegistry.create(hostModules),
-              maxMemoryBytes);
+              rootModuleNameUtf8, moduleNamesUtf8, bytecodes, replacementRegistry, maxMemoryBytes);
       NativeBindings.closeInstance(nativeHandle);
       nativeHandle = replacement;
+      hostRegistry = replacementRegistry;
       faulted = false;
       initialized = false;
       clearPause();

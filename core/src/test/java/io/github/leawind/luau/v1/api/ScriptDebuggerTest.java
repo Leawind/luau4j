@@ -18,6 +18,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
+import io.github.leawind.luau.v1.api.value.LuauTable;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -330,15 +331,18 @@ class ScriptDebuggerTest {
             "1",
             HOST_DECLARATION,
             () ->
-                Map.of(
-                    "beforePause",
-                    (HostFunction)
-                        (context, arguments) -> List.of(new LuauNumber(calls.incrementAndGet())),
-                    "fromContext",
-                    (HostFunction)
-                        (context, arguments) ->
-                            List.of(
-                                new LuauNumber(context.require(DebugCapability.class).value()))));
+                LuauTable.of(
+                    Map.of(
+                        "beforePause",
+                        (HostFunction)
+                            (context, arguments) ->
+                                List.of(new LuauNumber(calls.incrementAndGet())),
+                        "fromContext",
+                        (HostFunction)
+                            (context, arguments) ->
+                                List.of(
+                                    new LuauNumber(
+                                        context.require(DebugCapability.class).value())))));
     var compilation =
         LuauRuntime.compile(
             "debug/host-main",
@@ -691,13 +695,14 @@ class ScriptDebuggerTest {
         "1",
         CONTROL_DECLARATION,
         () ->
-            Map.of(
-                "synchronize",
-                (HostFunction)
-                    (context, arguments) -> {
-                      context.require(RequestControl.class).synchronize();
-                      return List.of(new LuauNumber(0));
-                    }));
+            LuauTable.of(
+                Map.of(
+                    "synchronize",
+                    (HostFunction)
+                        (context, arguments) -> {
+                          context.require(RequestControl.class).synchronize();
+                          return List.of(new LuauNumber(0));
+                        })));
   }
 
   private static Thread requestFromOtherThread(

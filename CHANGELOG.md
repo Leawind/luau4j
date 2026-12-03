@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Breaking changes:
+
+- A host module exports one table rather than a flat set of functions.
+  A host that supplies an export table returns the table itself.
+
+Changes:
+
+- Tables a host provides may be nested, may carry data beside their functions, and may have a metatable.
+  Scripts call their members and use methods and operators such as addition, length, equality and conversion to text on them.
+- A table a host provides is read-only for the script, and the script cannot hand one back as data.
+
 ## 0.2.0
 
 Breaking changes:

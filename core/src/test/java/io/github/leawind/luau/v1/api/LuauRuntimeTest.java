@@ -403,7 +403,7 @@ class LuauRuntimeTest {
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     LuauValue input =
-        new LuauTable(
+        LuauTable.of(
             Map.of(
                 "键😀\0",
                 new LuauString("值😀"),
@@ -415,7 +415,7 @@ class LuauRuntimeTest {
                 "emptyArray",
                 new LuauArray(List.of()),
                 "emptyTable",
-                new LuauTable(Map.of()),
+                LuauTable.of(Map.of()),
                 "arrayWithNil",
                 new LuauArray(List.of(LuauNil.INSTANCE, new LuauString("after nil"))),
                 "payload",
@@ -435,7 +435,7 @@ class LuauRuntimeTest {
               ExecutionResult.Completed.class, instance.invokeExport("create", List.of()));
       assertEquals(
           List.of(
-              new LuauTable(
+              LuauTable.of(
                   Map.of(
                       "键😀",
                       new LuauString("值"),

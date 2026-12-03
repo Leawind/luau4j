@@ -3,6 +3,7 @@ package io.github.leawind.luau.internal.jni;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -13,19 +14,22 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 public final class NativeValueCodec {
+  static final int TABLE_KIND = 6;
+
   private static final int NIL = 0;
   private static final int BOOLEAN = 1;
   private static final int NUMBER = 2;
   private static final int STRING = 3;
   private static final int BUFFER = 4;
   private static final int ARRAY = 5;
-  private static final int TABLE = 6;
+  private static final int TABLE = TABLE_KIND;
   private static final int MAX_DEPTH = 32;
   private static final int MAX_NODES = 10_000;
   private static final int MAX_STRING_BYTES = 512 * 1024;
@@ -49,26 +53,35 @@ public final class NativeValueCodec {
   /** Counts the variable-length payload emitted by a host return value. */
   public static long outputBytes(List<LuauValue> values) {
     long[] total = {0};
+    IdentityHashMap<LuauTable, Boolean> metatables = new IdentityHashMap<>();
     for (LuauValue value : values) {
-      addOutputBytes(value, total);
+      addOutputBytes(value, total, metatables);
     }
     return total[0];
   }
 
-  private static void addOutputBytes(LuauValue value, long[] total) {
-    if (value instanceof LuauString string) {
+  private static void addOutputBytes(
+      LuauMember member, long[] total, IdentityHashMap<LuauTable, Boolean> metatables) {
+    if (member instanceof LuauString string) {
       total[0] = addSaturated(total[0], string.value().getBytes(StandardCharsets.UTF_8).length);
-    } else if (value instanceof LuauBuffer buffer) {
+    } else if (member instanceof LuauBuffer buffer) {
       total[0] = addSaturated(total[0], buffer.value().length);
-    } else if (value instanceof LuauArray array) {
+    } else if (member instanceof LuauArray array) {
       for (LuauValue element : array.values()) {
-        addOutputBytes(element, total);
+        addOutputBytes(element, total, metatables);
       }
-    } else if (value instanceof LuauTable table) {
-      for (Map.Entry<String, LuauValue> entry : table.values().entrySet()) {
+    } else if (member instanceof LuauTable table) {
+      for (Map.Entry<String, LuauMember> entry : table.values().entrySet()) {
         total[0] = addSaturated(total[0], entry.getKey().getBytes(StandardCharsets.UTF_8).length);
-        addOutputBytes(entry.getValue(), total);
+        addOutputBytes(entry.getValue(), total, metatables);
       }
+      table
+          .metatable()
+          .ifPresent(metatable -> {
+            if (metatables.put(metatable, Boolean.TRUE) == null) {
+              addOutputBytes(metatable, total, metatables);
+            }
+          });
     }
   }
 
@@ -104,7 +117,7 @@ public final class NativeValueCodec {
         if (keysUtf8.length != elements.length) {
           throw new IllegalArgumentException("Native table key/value length mismatch");
         }
-        Map<String, LuauValue> table = new LinkedHashMap<>();
+        Map<String, LuauMember> table = new LinkedHashMap<>();
         for (int index = 0; index < keysUtf8.length; ++index) {
           byte[] keyBytes = Objects.requireNonNull(keysUtf8[index], "Native table UTF-8 key");
           budget.addStringBytes(keyBytes.length);
@@ -113,7 +126,7 @@ public final class NativeValueCodec {
             throw new IllegalArgumentException("Duplicate native table key: " + key);
           }
         }
-        yield new LuauTable(table);
+        yield LuauTable.of(table);
       }
       default ->
           throw new IllegalArgumentException("Unknown native Luau value kind: " + value.kind());
@@ -153,13 +166,18 @@ public final class NativeValueCodec {
       byte[][] keysUtf8 = new byte[tableValue.values().size()][];
       NativeValue[] elements = new NativeValue[keysUtf8.length];
       int index = 0;
-      for (Map.Entry<String, LuauValue> entry : tableValue.values().entrySet()) {
+      for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
+        if (!(entry.getValue() instanceof LuauValue member)) {
+          throw new IllegalArgumentException(
+              "A host value cannot carry a host function: " + entry.getKey());
+        }
         keysUtf8[index] = entry.getKey().getBytes(StandardCharsets.UTF_8);
         budget.addStringBytes(keysUtf8[index].length);
-        elements[index] = toNativeValue(entry.getValue(), budget, depth + 1);
+        elements[index] = toNativeValue(member, budget, depth + 1);
         ++index;
       }
-      return new NativeValue(TABLE, false, 0, null, elements, keysUtf8);
+      return new NativeValue(
+          TABLE, false, 0, null, elements, keysUtf8, tableValue.metatable().orElse(null));
     }
     throw new IllegalArgumentException("Unsupported Luau value type: " + value.getClass());
   }

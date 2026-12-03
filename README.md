@@ -73,6 +73,21 @@ The root module must return a table. `initialize()` runs its top-level code once
 Scripts reach Java code only through a `HostModule` the host grants.
 Every type and member is documented in the javadoc that ships with the release.
 
+A host table may carry a metatable, so a script uses methods and operators on host values:
+
+```java
+var metatable = LuauTable.of("__add", (HostFunction) (context, arguments) -> {
+    var left = (LuauTable) arguments.get(0);
+    var right = (LuauTable) arguments.get(1);
+    return List.of(Vec3.add(left, right));
+});
+
+var vec = new HostModule("vec3", "1", "return (nil :: any) :: { origin: any }",
+    () -> LuauTable.of("origin", Vec3.ofOrigin(metatable)));
+```
+
+The script writes `vec.origin + vec.origin`, and `__add` receives both operands.
+
 ## Third-party notices
 
 This project embeds and distributes the [Luau](https://github.com/luau-lang/luau) implementation under the MIT License, which is based on the Lua 5.x implementation, also under the MIT License.
