@@ -1,6 +1,8 @@
 package io.github.leawind.luau.v1.api.runtime;
 
 import io.github.leawind.luau.internal.validation.GlobalNames;
+import io.github.leawind.luau.v1.api.host.HostFunction;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.util.Map;
 import java.util.Objects;
@@ -16,8 +18,9 @@ import java.util.Objects;
  * is read-only. Each instance receives its own copy of the configured values, so no two instances
  * share script state, and {@code reset()} builds the VM again from the same configuration.
  *
- * <p>A global can be a host table, which may carry host functions and a metatable. Scripts call the
- * functions it holds and use the methods and operators its metatable defines; the table itself is
+ * <p>A global is either a data value or a host function: a script that reads a function global
+ * calls it directly, and one that reads a table global finds the functions its members hold. A
+ * table may also carry a metatable, which gives it methods and operators; the table itself is
  * read-only, like every table a host provides.
  *
  * <p>A global can be configured only when the host contract the program was compiled with declares
@@ -27,7 +30,7 @@ import java.util.Objects;
  *     #MAX_MEMORY_BYTES}
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
  */
-public record InstanceConfig(long maxMemoryBytes, Map<String, LuauValue> globals) {
+public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> globals) {
   /** The smallest heap limit a VM accepts: 16 MiB. */
   public static final long MIN_MEMORY_BYTES = 16L * 1024 * 1024;
 
@@ -48,9 +51,12 @@ public record InstanceConfig(long maxMemoryBytes, Map<String, LuauValue> globals
               + " bytes");
     }
     Objects.requireNonNull(globals, "globals");
-    for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+    for (Map.Entry<String, LuauMember> entry : globals.entrySet()) {
       GlobalNames.requireValid(entry.getKey());
-      Objects.requireNonNull(entry.getValue(), "global value");
+      LuauMember value = Objects.requireNonNull(entry.getValue(), "global value");
+      if (!(value instanceof LuauValue) && !(value instanceof HostFunction)) {
+        throw new IllegalArgumentException("A global must be a LuauValue or a HostFunction");
+      }
     }
     globals = Map.copyOf(globals);
   }

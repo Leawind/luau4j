@@ -103,7 +103,8 @@ public final class CompiledChunk implements AutoCloseable {
    * Executes the root module in a fresh isolated and sandboxed VM.
    *
    * <p>The VM limits its heap to 64 MiB and is discarded afterwards, so nothing it creates survives
-   * the call.
+   * the call. It has no instance globals, so a program that reads a configured global runs through
+   * {@link #createInstance}.
    *
    * @return the execution result
    * @throws IllegalStateException if the chunk is closed, or the native execution boundary fails

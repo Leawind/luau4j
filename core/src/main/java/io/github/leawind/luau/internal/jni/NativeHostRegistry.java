@@ -24,8 +24,10 @@ import java.util.Objects;
  * <p>The registry addresses a host function by the path it has in the export table: member names
  * joined by {@code .}, with {@code %}, {@code .}, {@code @} and {@code $} percent-encoded inside a
  * name. A table metatable is addressed from a root of its own, {@code @mt$<identity hash>}, so one
- * metatable is reachable from every table that shares it. An instance global is addressed under the
- * {@code <global>} module from a root named after the global itself.
+ * metatable is reachable from every table that shares it. A host function that a value carries is
+ * addressed from a root of its own, {@code @fn$<sequence>}, so the same function object resolves to
+ * the same closure wherever the value puts it. An instance global is addressed under the {@code
+ * <global>} module from a root named after the global itself.
  */
 public final class NativeHostRegistry {
   private static final System.Logger LOGGER = System.getLogger(NativeHostRegistry.class.getName());
@@ -76,7 +78,7 @@ public final class NativeHostRegistry {
   }
 
   /**
-   * Registers the metatables of values that are about to enter a VM.
+   * Registers the metatables and host functions of values that are about to enter a VM.
    *
    * <p>Native code pushes the metatable of each table from the same path roots the export trees
    * use, so its functions have to be known before they are pushed.
@@ -88,14 +90,27 @@ public final class NativeHostRegistry {
   }
 
   /**
-   * Registers the host functions that instance globals carry.
+   * Returns the registry path of a host function that a value carries.
    *
-   * <p>Native code pushes a global host table from a root named after the global, so its functions
-   * have to be known before the table is pushed.
+   * <p>The path is assigned once per function object, so a value that carries the same function
+   * twice resolves both members to one closure.
+   *
+   * @param function the host function a value carries
+   * @return the path native code pushes the closure from
+   */
+  public String sharedFunctionPath(HostFunction function) {
+    return registrar.sharedFunctionPath(Objects.requireNonNull(function, "function"));
+  }
+
+  /**
+   * Registers the host functions and metatables that instance globals carry.
+   *
+   * <p>Native code pushes a global from a root named after the global, so its functions have to be
+   * known before the value is pushed.
    *
    * @param globals the values the VM exposes as globals
    */
-  public void registerGlobals(Map<String, LuauValue> globals) {
+  public void registerGlobals(Map<String, LuauMember> globals) {
     registrar.registerGlobals(Objects.requireNonNull(globals, "globals"));
   }
 
@@ -144,7 +159,8 @@ public final class NativeHostRegistry {
 
     long outputBytes = outputDelta(context, outputBefore);
     try {
-      NativeValue[] nativeValues = NativeValueCodec.toNativeValues(returned);
+      NativeValue[] nativeValues =
+          NativeValueCodec.toNativeValues(returned, registrar::sharedFunctionPath);
       registrar.registerValues(returned);
       long payloadBytes = NativeValueCodec.outputBytes(returned);
       outputBytes = addSaturated(outputBytes, payloadBytes);
@@ -193,11 +209,15 @@ public final class NativeHostRegistry {
   /** Walks host tables once and records every function under the path native code will use. */
   private static final class Registrar {
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+    private static final String SHARED_ROOT = "@";
+    private static final String FUNCTION_ROOT = "@fn$";
 
     private final Map<String, HostFunction> sharedFunctions = new LinkedHashMap<>();
     private final Map<String, HostFunction> globalFunctions = new LinkedHashMap<>();
     private final Map<String, Map<String, HostFunction>> moduleFunctions = new LinkedHashMap<>();
+    private final IdentityHashMap<HostFunction, String> functionPaths = new IdentityHashMap<>();
     private final IdentityHashMap<LuauTable, Boolean> metatables = new IdentityHashMap<>();
+    private int functionSequence;
 
     int registerModule(String moduleName, LuauTable exports) {
       Map<String, HostFunction> functions = new LinkedHashMap<>();
@@ -212,10 +232,12 @@ public final class NativeHostRegistry {
       }
     }
 
-    void registerGlobals(Map<String, LuauValue> globals) {
-      for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+    void registerGlobals(Map<String, LuauMember> globals) {
+      for (Map.Entry<String, LuauMember> entry : globals.entrySet()) {
         String root = encodeSegment(entry.getKey());
-        if (entry.getValue() instanceof LuauTable table) {
+        if (entry.getValue() instanceof HostFunction function) {
+          globalFunctions.put(root, function);
+        } else if (entry.getValue() instanceof LuauTable table) {
           registerTable(root, table, globalFunctions);
         } else if (entry.getValue() instanceof LuauArray array) {
           registerArray(root, array, globalFunctions);
@@ -223,11 +245,24 @@ public final class NativeHostRegistry {
       }
     }
 
+    String sharedFunctionPath(HostFunction function) {
+      String existing = functionPaths.get(function);
+      if (existing != null) {
+        return existing;
+      }
+      String path = FUNCTION_ROOT + (++functionSequence);
+      functionPaths.put(function, path);
+      sharedFunctions.put(path, function);
+      return path;
+    }
+
     private void registerValue(LuauValue value) {
       if (value instanceof LuauTable table) {
         for (LuauMember member : table.values().values()) {
           if (member instanceof LuauValue nested) {
             registerValue(nested);
+          } else if (member instanceof HostFunction function) {
+            sharedFunctionPath(function);
           }
         }
         table.metatable().ifPresent(this::registerMetatable);
@@ -252,7 +287,7 @@ public final class NativeHostRegistry {
     }
 
     HostFunction function(String moduleName, String memberPath) {
-      if (memberPath.startsWith(METATABLE_ROOT)) {
+      if (memberPath.startsWith(SHARED_ROOT)) {
         return sharedFunctions.get(memberPath);
       }
       if (GLOBAL_MODULE_NAME.equals(moduleName)) {

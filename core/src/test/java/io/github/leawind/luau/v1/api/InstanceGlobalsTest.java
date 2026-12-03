@@ -14,6 +14,7 @@ import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -599,7 +600,7 @@ class InstanceGlobalsTest {
         () -> new InstanceConfig(MEMORY, Map.of("\uD800", new LuauNumber(1))));
     assertThrows(
         NullPointerException.class,
-        () -> new InstanceConfig(MEMORY, (Map<String, LuauValue>) null));
+        () -> new InstanceConfig(MEMORY, (Map<String, LuauMember>) null));
 
     assertThrows(
         IllegalArgumentException.class, () -> HostContract.of(Map.of("require", "number")));
@@ -609,11 +610,11 @@ class InstanceGlobalsTest {
         IllegalArgumentException.class, () -> HostContract.of(Map.of("api", "unknown\0type")));
     assertThrows(NullPointerException.class, () -> HostContract.of((Map<String, String>) null));
 
-    Map<String, LuauValue> nullKey = new HashMap<>();
+    Map<String, LuauMember> nullKey = new HashMap<>();
     nullKey.put(null, new LuauNumber(1));
     assertThrows(NullPointerException.class, () -> new InstanceConfig(MEMORY, nullKey));
 
-    Map<String, LuauValue> nullValue = new HashMap<>();
+    Map<String, LuauMember> nullValue = new HashMap<>();
     nullValue.put("api", null);
     assertThrows(NullPointerException.class, () -> new InstanceConfig(MEMORY, nullValue));
 
@@ -634,6 +635,28 @@ class InstanceGlobalsTest {
       var config =
           new InstanceConfig(MEMORY, Map.of("api", new LuauString("x".repeat(1024 * 1024))));
       assertThrows(IllegalArgumentException.class, () -> chunk.createInstance(config));
+    }
+  }
+
+  @Test
+  void aGlobalCanBeABareHostFunction() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of("main", "return { greet = function(): string return greeting() end }"),
+            HostContract.of(Map.of("greeting", "() -> string")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+    HostFunction greeting = (context, arguments) -> List.of(new LuauString("hello"));
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("greeting", greeting)))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauString("hello"), completed(instance.invokeExport("greet", List.of())));
+
+      instance.reset();
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauString("hello"), completed(instance.invokeExport("greet", List.of())));
     }
   }
 

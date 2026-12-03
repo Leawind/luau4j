@@ -43,6 +43,7 @@ constexpr int VALUE_BUFFER = 4;
 constexpr int VALUE_ARRAY = 5;
 constexpr int VALUE_TABLE = 6;
 constexpr int VALUE_VECTOR = 7;
+constexpr int VALUE_FUNCTION = 8;
 
 constexpr size_t VALUE_VECTOR_BYTES = 3 * sizeof(LUA_VECTOR_TYPE);
 
@@ -1801,6 +1802,15 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     }
 }
 
+// Pushes the closure that a host function travels as. The registry resolves the path back to the
+// Java function when the script calls it, so the same function object gives one closure per path.
+void pushHostFunction(lua_State* state, std::string_view moduleName, std::string_view path)
+{
+    lua_pushlstring(state, moduleName.data(), moduleName.size());
+    lua_pushlstring(state, path.data(), path.size());
+    lua_pushcclosurek(state, invokeHostFunction, "host", 2, nullptr);
+}
+
 bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecContext& context, size_t depth)
 {
     if (!context.visit(depth))
@@ -1870,6 +1880,20 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
             if (!stringValue.empty())
                 std::memcpy(buffer, stringValue.data(), stringValue.size());
         }
+        return true;
+    }
+    case VALUE_FUNCTION:
+    {
+        auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value, bytesMethod));
+        if (env->ExceptionCheck() || bytes == nullptr)
+            return false;
+        const std::string path = getUtf8Bytes(env, bytes);
+        env->DeleteLocalRef(bytes);
+        if (env->ExceptionCheck())
+            return false;
+        if (path.empty())
+            return context.fail("Host function reference is empty");
+        pushHostFunction(state, {}, path);
         return true;
     }
     case VALUE_ARRAY:
@@ -2046,13 +2070,20 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
         }
 
         // A host table reaches the VM through the registry, so its function members become shared
-        // closures and its metatable is shared with every other table that carries it. Data values
-        // take the direct path.
+        // closures and its metatable is shared with every other table that carries it. A bare host
+        // function becomes one closure of its own. Data values take the direct path.
         const std::string root = encodePathSegment(name);
         std::string error;
-        const bool pushed = env->IsInstanceOf(value, symbols->luauTable)
-                                ? pushHostTable(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error)
-                                : pushHostValue(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
+        bool pushed = false;
+        if (env->IsInstanceOf(value, symbols->hostFunction))
+        {
+            pushHostFunction(globalState.get(), HOST_GLOBAL_MODULE_NAME, root);
+            pushed = true;
+        }
+        else if (env->IsInstanceOf(value, symbols->luauTable))
+            pushed = pushHostTable(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
+        else
+            pushed = pushHostValue(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
         env->DeleteLocalRef(value);
         if (!pushed)
         {
@@ -2467,9 +2498,7 @@ bool pushHostTable(
         lua_pushlstring(state, keyBytes.data(), keyBytes.size());
         if (env->IsInstanceOf(member, symbols->hostFunction))
         {
-            lua_pushlstring(state, moduleName.data(), moduleName.size());
-            lua_pushlstring(state, childPath.data(), childPath.size());
-            lua_pushcclosurek(state, invokeHostFunction, "host", 2, nullptr);
+            pushHostFunction(state, moduleName, childPath);
         }
         else if (env->IsInstanceOf(member, symbols->luauTable))
         {
