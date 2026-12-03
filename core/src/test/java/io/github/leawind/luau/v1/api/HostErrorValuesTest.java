@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
+import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /** A host function reports a failure as a Luau value, so the script catches exactly that value. */
@@ -131,8 +133,13 @@ class HostErrorValuesTest {
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
-      assertInstanceOf(
-          ExecutionResult.RuntimeFailed.class, instance.invokeExport("unguarded", List.of()));
+      var failed =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("unguarded", List.of()));
+      assertEquals(
+          Optional.of(new ErrorValue.Data(errorTable())),
+          failed.errorValue(),
+          "the value a host function raised must reach the host unchanged");
     }
   }
 
