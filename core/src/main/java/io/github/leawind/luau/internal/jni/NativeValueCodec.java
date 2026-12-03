@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Function;
 
 public final class NativeValueCodec {
   static final int TABLE_KIND = 6;
@@ -52,20 +51,17 @@ public final class NativeValueCodec {
   /**
    * Encodes values that enter a VM as data.
    *
-   * <p>A host function inside a table is encoded as a reference the VM resolves back to the
-   * function, so the whole host tree crosses the boundary the same way whether it arrives as an
-   * argument, a return value, a module export or an instance global.
+   * <p>A host function inside a table is encoded as the function itself, so the whole host tree
+   * crosses the boundary the same way whether it arrives as an argument, a return value, a module
+   * export or an instance global.
    *
    * @param values the values a VM is about to receive
-   * @param sharedFunctionPath resolves the registry path a host function is pushed from
    * @return the encoded values, in order
    */
-  public static NativeValue[] toNativeValues(
-      List<LuauValue> values, Function<HostFunction, String> sharedFunctionPath) {
-    Objects.requireNonNull(sharedFunctionPath, "sharedFunctionPath");
+  public static NativeValue[] toNativeValues(List<LuauValue> values) {
     Budget budget = new Budget();
     return values.stream()
-        .map(value -> toNativeValue(value, budget, 0, sharedFunctionPath))
+        .map(value -> toNativeValue(value, budget, 0))
         .toArray(NativeValue[]::new);
   }
 
@@ -199,11 +195,7 @@ public final class NativeValueCodec {
     };
   }
 
-  private static NativeValue toNativeValue(
-      LuauValue value,
-      Budget budget,
-      int depth,
-      Function<HostFunction, String> sharedFunctionPath) {
+  private static NativeValue toNativeValue(LuauValue value, Budget budget, int depth) {
     Objects.requireNonNull(value, "value");
     budget.visit(depth);
     if (value instanceof LuauNil) {
@@ -233,7 +225,7 @@ public final class NativeValueCodec {
     if (value instanceof LuauArray arrayValue) {
       NativeValue[] elements =
           arrayValue.values().stream()
-              .map(element -> toNativeValue(element, budget, depth + 1, sharedFunctionPath))
+              .map(element -> toNativeValue(element, budget, depth + 1))
               .toArray(NativeValue[]::new);
       return new NativeValue(ARRAY, false, 0, 0, 0, 0, null, elements, null);
     }
@@ -244,26 +236,31 @@ public final class NativeValueCodec {
       for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
         keysUtf8[index] = entry.getKey().getBytes(StandardCharsets.UTF_8);
         budget.addStringBytes(keysUtf8[index].length);
-        elements[index] = toNativeMember(entry.getValue(), budget, depth + 1, sharedFunctionPath);
+        elements[index] = toNativeMember(entry.getValue(), budget, depth + 1);
         ++index;
       }
       return new NativeValue(
-          TABLE, false, 0, 0, 0, 0, null, elements, keysUtf8, tableValue.metatable().orElse(null));
+          TABLE,
+          false,
+          0,
+          0,
+          0,
+          0,
+          null,
+          elements,
+          keysUtf8,
+          tableValue.metatable().orElse(null),
+          null);
     }
     throw new IllegalArgumentException("Unsupported Luau value type: " + value.getClass());
   }
 
-  private static NativeValue toNativeMember(
-      LuauMember member,
-      Budget budget,
-      int depth,
-      Function<HostFunction, String> sharedFunctionPath) {
+  private static NativeValue toNativeMember(LuauMember member, Budget budget, int depth) {
     if (member instanceof LuauValue value) {
-      return toNativeValue(value, budget, depth, sharedFunctionPath);
+      return toNativeValue(value, budget, depth);
     }
     if (member instanceof HostFunction function) {
-      byte[] path = sharedFunctionPath.apply(function).getBytes(StandardCharsets.UTF_8);
-      return new NativeValue(FUNCTION, false, 0, 0, 0, 0, path, null, null);
+      return new NativeValue(FUNCTION, false, 0, 0, 0, 0, null, null, null, null, function);
     }
     throw new IllegalArgumentException(
         "A host table member must be a LuauValue or a HostFunction, not "

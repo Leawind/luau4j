@@ -43,7 +43,6 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
-  private final Map<String, LuauMember> globals;
   private final byte[][] globalNamesUtf8;
   private final LuauMember[] globalValues;
   private final ScriptDebugger debugger;
@@ -71,7 +70,7 @@ public final class ScriptInstance implements AutoCloseable {
     this.bytecodes = deepClone(bytecodes, "bytecodes");
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     this.maxMemoryBytes = maxMemoryBytes;
-    this.globals = Objects.requireNonNull(globals, "globals");
+    Objects.requireNonNull(globals, "globals");
     this.globalNamesUtf8 = new byte[globals.size()][];
     List<LuauMember> globalValueList = new ArrayList<>(globals.size());
     int globalIndex = 0;
@@ -84,7 +83,6 @@ public final class ScriptInstance implements AutoCloseable {
     this.globalValues = globalValueList.toArray(LuauMember[]::new);
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
-    this.hostRegistry.registerGlobals(this.globals);
     this.nativeHandle =
         NativeBindings.createInstance(
             this.rootModuleNameUtf8,
@@ -421,9 +419,7 @@ public final class ScriptInstance implements AutoCloseable {
       return result;
     }
 
-    var nativeArguments =
-        NativeValueCodec.toNativeValues(List.copyOf(arguments), hostRegistry::sharedFunctionPath);
-    hostRegistry.registerValues(arguments);
+    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
     beginInvocation();
     try {
       ExecutionResult result =
@@ -507,7 +503,6 @@ public final class ScriptInstance implements AutoCloseable {
     writeLock.lock();
     try {
       NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
-      replacementRegistry.registerGlobals(globals);
       long replacement =
           NativeBindings.createInstance(
               rootModuleNameUtf8,
