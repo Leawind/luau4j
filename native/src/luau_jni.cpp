@@ -525,6 +525,7 @@ struct JniSymbols
     jmethodID hostCallResultValues = nullptr;
     jmethodID hostCallResultMessage = nullptr;
     jmethodID hostCallResultOutput = nullptr;
+    jmethodID hostCallResultErrorValue = nullptr;
 };
 
 struct JniMethod
@@ -757,6 +758,11 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         },
         {"messageUtf8", "()[B", &symbols.hostCallResultMessage},
         {"outputBytes", "()J", &symbols.hostCallResultOutput},
+        {
+            "errorValue",
+            "()Lio/github/leawind/luau/internal/jni/NativeValue;",
+            &symbols.hostCallResultErrorValue,
+        },
     };
     if (!resolveMethods(env, symbols.hostCallResult, hostCallResultMethods))
         return false;
@@ -2611,7 +2617,8 @@ int invokeHostFunction(lua_State* state)
     jmethodID valuesMethod = symbols == nullptr ? nullptr : symbols->hostCallResultValues;
     jmethodID messageMethod = symbols == nullptr ? nullptr : symbols->hostCallResultMessage;
     jmethodID outputMethod = symbols == nullptr ? nullptr : symbols->hostCallResultOutput;
-    if (statusMethod == nullptr || valuesMethod == nullptr || messageMethod == nullptr || outputMethod == nullptr)
+    jmethodID errorValueMethod = symbols == nullptr ? nullptr : symbols->hostCallResultErrorValue;
+    if (statusMethod == nullptr || valuesMethod == nullptr || messageMethod == nullptr || outputMethod == nullptr || errorValueMethod == nullptr)
     {
         env->DeleteLocalRef(callResult);
         reportAndClearJavaException(env);
@@ -2669,14 +2676,37 @@ int invokeHostFunction(lua_State* state)
         env->DeleteLocalRef(values);
         if (messageBytes != nullptr)
             env->DeleteLocalRef(messageBytes);
+        if (env->ExceptionCheck())
+        {
+            env->DeleteLocalRef(callResult);
+            reportAndClearJavaException(env);
+            luaL_error(state, "%s", "Host function error conversion failed internally");
+        }
+        if (status == 3)
+            execution.exceededLimit = EXECUTION_VALUE_LIMIT;
+
+        // A declared failure may carry the error object itself. It reaches the script as the value
+        // the host raised, the way lua_error raises one, so it gets no location prefix.
+        auto errorValue = static_cast<jobject>(env->CallObjectMethod(callResult, errorValueMethod));
         env->DeleteLocalRef(callResult);
         if (env->ExceptionCheck())
         {
             reportAndClearJavaException(env);
             luaL_error(state, "%s", "Host function error conversion failed internally");
         }
-        if (status == 3)
-            execution.exceededLimit = EXECUTION_VALUE_LIMIT;
+        if (errorValue == nullptr)
+            luaL_error(state, "%s", message.c_str());
+
+        ValueCodecContext errorContext;
+        const bool pushed = pushNativeValue(env, state, errorValue, errorContext, 0);
+        env->DeleteLocalRef(errorValue);
+        if (pushed)
+            lua_error(state);
+        if (env->ExceptionCheck())
+        {
+            reportAndClearJavaException(env);
+            luaL_error(state, "%s", "Host function error conversion failed internally");
+        }
         luaL_error(state, "%s", message.c_str());
     }
 

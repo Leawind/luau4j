@@ -27,7 +27,8 @@ public interface HostFunction extends LuauMember {
    * @param context the capabilities and output accounting of the current invocation
    * @param arguments the arguments the script passed, in order; empty when there were none
    * @return all Luau return values; an empty list returns nothing
-   * @throws HostCallException to raise a Luau error carrying the exception message
+   * @throws HostCallException to raise a Luau error carrying the error value of the exception, or
+   *     its message when the exception reports no value
    */
   List<LuauValue> invoke(HostCallContext context, List<LuauValue> arguments)
       throws HostCallException;

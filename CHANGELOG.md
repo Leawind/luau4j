@@ -18,6 +18,8 @@ Changes:
 - A script instance can be given globals: the program declares their types when it is compiled, each instance supplies the values, and scripts read them by name.
   The sandbox freezes the table that holds them, every VM receives its own copy, and resetting the instance restores the values.
 - A global can be a host table, so scripts call the host functions it holds and use the methods and operators its metatable defines, while the table itself stays read-only.
+- A host function may report a failure as a Luau value, so a script catches a structured failure such as a table through `pcall` rather than a message about it.
+  A failure whose value has no representation at the boundary reports its message instead.
 
 ## 0.2.0
 

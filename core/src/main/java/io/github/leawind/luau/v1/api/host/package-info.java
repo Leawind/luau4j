@@ -14,7 +14,7 @@
  * the values, so the same program can run against different host state.
  *
  * <p>A call into Java carries data, and per-invocation state travels beside the values instead of
- * through them. A host function may report an expected failure to the script, and any other
- * throwable stays on the Java side.
+ * through them. A host function may report an expected failure to the script, carrying a message or
+ * a value the script catches as it is, and any other throwable stays on the Java side.
  */
 package io.github.leawind.luau.v1.api.host;

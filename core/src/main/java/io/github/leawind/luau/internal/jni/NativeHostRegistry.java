@@ -91,10 +91,22 @@ public final class NativeHostRegistry {
               Objects.requireNonNull(
                   function.invoke(context, decoded), "Host function returned null"));
     } catch (HostCallException exception) {
-      return failure(
+      String message = exception.getMessage() == null ? "Host call failed" : exception.getMessage();
+      long outputBytes = outputDelta(context, outputBefore);
+      NativeValue errorValue = null;
+      LuauValue payload = exception.errorValue().orElse(null);
+      if (payload != null) {
+        errorValue = encodeErrorValue(payload);
+        if (errorValue != null) {
+          outputBytes = addSaturated(outputBytes, NativeValueCodec.outputBytes(List.of(payload)));
+        }
+      }
+      return new NativeHostCallResult(
           DECLARED_FAILURE,
-          exception.getMessage() == null ? "Host call failed" : exception.getMessage(),
-          outputDelta(context, outputBefore));
+          null,
+          message.getBytes(StandardCharsets.UTF_8),
+          outputBytes,
+          errorValue);
     } catch (Throwable throwable) {
       LOGGER.log(System.Logger.Level.ERROR, "Unexpected Java host function failure", throwable);
       return failure(
@@ -155,6 +167,25 @@ public final class NativeHostRegistry {
   private static NativeHostCallResult failure(int status, String message, long outputBytes) {
     return new NativeHostCallResult(
         status, null, message.getBytes(StandardCharsets.UTF_8), outputBytes);
+  }
+
+  /**
+   * Encodes the value a host raises as the error object of a declared failure.
+   *
+   * <p>An error value crosses the boundary as plain data. A value that has no such representation,
+   * or that breaks a boundary limit, falls back to the message, so the script still observes a
+   * failure; the reason it could not be raised stays on the Java side.
+   */
+  private static NativeValue encodeErrorValue(LuauValue errorValue) {
+    try {
+      return NativeValueCodec.toNativeErrorValue(errorValue);
+    } catch (IllegalArgumentException exception) {
+      LOGGER.log(
+          System.Logger.Level.WARNING,
+          "Host error value has no representation at the boundary",
+          exception);
+      return null;
+    }
   }
 
   private static long outputDelta(HostCallContext context, long before) {
