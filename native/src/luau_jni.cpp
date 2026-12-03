@@ -119,9 +119,22 @@ struct ExecutionContext
     std::chrono::steady_clock::time_point deadline;
     int exceededLimit = EXECUTION_COMPLETED;
     int lastStatus = EXECUTION_COMPLETED;
+    bool hostInterrupt = false;
 };
 
 bool pauseForDebugger(lua_State* state, int reason);
+bool hostInterrupt(lua_State* state, int gcState);
+void hostUserThread(lua_State* parent, lua_State* child);
+void hostDebugBreak(lua_State* state);
+void hostDebugStep(lua_State* state);
+void hostDebugInterrupt(lua_State* state);
+void hostDebugProtectedError(lua_State* state);
+void hostBeforeResume(lua_State* state);
+void hostAfterResume(lua_State* state);
+void hostAllocate(lua_State* state, void* block, size_t oldSize, size_t newSize, uint8_t memCat, int tt, int tag);
+void hostFree(lua_State* state, void* block);
+int16_t hostAtom(lua_State* state, const char* data, size_t length);
+void hostFinalizer(lua_State* parent, lua_State* co);
 
 void* limitedAllocate(void* userdata, void* pointer, size_t oldSize, size_t newSize)
 {
@@ -151,6 +164,12 @@ void* limitedAllocate(void* userdata, void* pointer, size_t oldSize, size_t newS
 
 void executionInterrupt(lua_State* state, int gcState)
 {
+    if (hostInterrupt(state, gcState))
+    {
+        lua_break(state);
+        return;
+    }
+
     if (gcState >= 0)
         return;
 
@@ -204,6 +223,7 @@ int continueSourceModule(lua_State* state, int status);
 void inheritScriptThread(lua_State* parent, lua_State* child);
 void debuggerBreak(lua_State* state, lua_Debug* debug);
 void debuggerStep(lua_State* state, lua_Debug* debug);
+void stepDebugger(lua_State* state, NativeScriptInstance& instance);
 void debuggerInterrupt(lua_State* state, lua_Debug* debug);
 bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::string_view moduleName);
 bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error);
@@ -239,6 +259,7 @@ struct NativeScriptInstance
     int arrayMetadataRef = -1;
     JavaVM* javaVm = nullptr;
     jobject hostRegistry = nullptr;
+    jobject hostCallbacks = nullptr;
     jobject currentHostContext = nullptr;
     bool faulted = false;
     bool initialized = false;
@@ -265,7 +286,8 @@ struct NativeScriptInstance
         jobject hostRegistry,
         jobjectArray globalNamesUtf8,
         jobjectArray globalValues,
-        size_t maxMemory
+        size_t maxMemory,
+        jobject hostCallbacks
     )
         : globalState(nullptr)
         , rootModuleName(std::move(rootModuleName))
@@ -276,6 +298,12 @@ struct NativeScriptInstance
         this->hostRegistry = env->NewGlobalRef(hostRegistry);
         if (this->hostRegistry == nullptr)
             return;
+        if (hostCallbacks != nullptr)
+        {
+            this->hostCallbacks = env->NewGlobalRef(hostCallbacks);
+            if (this->hostCallbacks == nullptr)
+                return;
+        }
 
         context.maxMemory = maxMemory;
         globalState.reset(lua_newstate(limitedAllocate, &context));
@@ -310,6 +338,16 @@ struct NativeScriptInstance
         callbacks->debugbreak = debuggerBreak;
         callbacks->debugstep = debuggerStep;
         callbacks->debuginterrupt = debuggerInterrupt;
+        if (this->hostCallbacks != nullptr)
+        {
+            callbacks->debugprotectederror = hostDebugProtectedError;
+            callbacks->preresume = hostBeforeResume;
+            callbacks->postresume = hostAfterResume;
+            callbacks->onallocate = hostAllocate;
+            callbacks->onfree = hostFree;
+            callbacks->useratom = hostAtom;
+            callbacks->userfinalizer = hostFinalizer;
+        }
 
         thread = lua_newthread(globalState.get());
         if (thread != nullptr)
@@ -348,6 +386,9 @@ struct NativeScriptInstance
 
     ~NativeScriptInstance()
     {
+        // Closing the VM frees its threads and heap blocks, which is where the host's thread and
+        // free hooks fire, so the references those hooks use have to outlive the close.
+        globalState.reset();
         if (javaVm == nullptr)
             return;
         JNIEnv* env = nullptr;
@@ -365,6 +406,8 @@ struct NativeScriptInstance
         }
         if (hostRegistry != nullptr)
             env->DeleteGlobalRef(hostRegistry);
+        if (hostCallbacks != nullptr)
+            env->DeleteGlobalRef(hostCallbacks);
     }
 
     bool valid() const
@@ -1222,6 +1265,7 @@ void inheritScriptThread(lua_State* parent, lua_State* child)
 {
     if (parent != nullptr)
         lua_setthreaddata(child, lua_getthreaddata(parent));
+    hostUserThread(parent, child);
 }
 
 bool pauseForDebugger(lua_State* state, int reason)
@@ -1256,35 +1300,40 @@ void debuggerBreak(lua_State* state, lua_Debug*)
     if (instance == nullptr)
         return;
     if (instance->skipBreakpointOnce)
-    {
         instance->skipBreakpointOnce = false;
-        return;
-    }
-    pauseForDebugger(state, 0);
+    else
+        pauseForDebugger(state, 0);
+    hostDebugBreak(state);
 }
 
 void debuggerStep(lua_State* state, lua_Debug*)
 {
     auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    if (instance == nullptr || instance->stepMode == StepMode::None)
+    if (instance == nullptr)
         return;
+    if (instance->stepMode != StepMode::None)
+        stepDebugger(state, *instance);
+    hostDebugStep(state);
+}
 
+void stepDebugger(lua_State* state, NativeScriptInstance& instance)
+{
     lua_Debug frame{};
     if (lua_getinfo(state, 0, "sl", &frame) == 0 || frame.currentline <= 0)
         return;
-    const std::string moduleName = debugModuleName(*instance, frame.source);
-    const bool changedLocation = moduleName != instance->stepStartModule || frame.currentline != instance->stepStartLine;
+    const std::string moduleName = debugModuleName(instance, frame.source);
+    const bool changedLocation = moduleName != instance.stepStartModule || frame.currentline != instance.stepStartLine;
 
     bool shouldPause = false;
-    if (instance->stepMode == StepMode::Into)
+    if (instance.stepMode == StepMode::Into)
         shouldPause = changedLocation;
-    else if (state == instance->stepActiveThread)
+    else if (state == instance.stepActiveThread)
     {
-        const size_t depth = debugStackDepth(state) + instance->stepDormantDepth;
-        if (instance->stepMode == StepMode::Over)
-            shouldPause = depth < instance->stepStartDepth || (depth == instance->stepStartDepth && changedLocation);
-        else if (instance->stepMode == StepMode::Out)
-            shouldPause = depth < instance->stepStartDepth;
+        const size_t depth = debugStackDepth(state) + instance.stepDormantDepth;
+        if (instance.stepMode == StepMode::Over)
+            shouldPause = depth < instance.stepStartDepth || (depth == instance.stepStartDepth && changedLocation);
+        else if (instance.stepMode == StepMode::Out)
+            shouldPause = depth < instance.stepStartDepth;
     }
 
     if (shouldPause)
@@ -1294,10 +1343,11 @@ void debuggerStep(lua_State* state, lua_Debug*)
 void debuggerInterrupt(lua_State* state, lua_Debug* debug)
 {
     auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    if (instance == nullptr || debug == nullptr || debug->userdata == nullptr)
+    if (instance == nullptr)
         return;
-
-    appendPausedParent(*instance, static_cast<lua_State*>(debug->userdata), state);
+    if (debug != nullptr && debug->userdata != nullptr)
+        appendPausedParent(*instance, static_cast<lua_State*>(debug->userdata), state);
+    hostDebugInterrupt(state);
 }
 
 void applyModuleBreakpoints(NativeScriptInstance& instance, lua_State* state, const std::string& moduleName, int closureIndex)
@@ -2803,6 +2853,7 @@ void prepareExecution(
     context.lastStatus = EXECUTION_COMPLETED;
     context.pauseRequested.store(false);
     context.terminateRequested.store(false);
+    context.hostInterrupt = false;
 }
 
 void startExecutionSegment(lua_State* thread, ExecutionContext& context)
@@ -2848,6 +2899,19 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
+    if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED && context.hostInterrupt)
+    {
+        context.lastStatus = EXECUTION_RUNTIME_FAILED;
+        instance.paused = false;
+        instance.pauseSnapshot.reset();
+        instance.pausedThreads.clear();
+        lua_singlestep(thread, false);
+        clearSingleStep(instance);
+        return newNativeExecutionResult(
+            env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau execution was interrupted by the host callbacks", context.elapsedNanos, context
+        );
+    }
+
     if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED)
     {
         context.lastStatus = EXECUTION_PAUSED;
@@ -3260,6 +3324,298 @@ bool declareHostGlobals(
     return diagnostics.empty();
 }
 
+/**
+ * The Java entry points of the host callback hooks. The methods are static and take the hook object
+ * first, so the native side keeps one global reference per VM instead of one per hook.
+ */
+struct HostCallbackSymbols
+{
+    jclass dispatcher = nullptr;
+    jmethodID interrupt = nullptr;
+    jmethodID userthread = nullptr;
+    jmethodID debugBreak = nullptr;
+    jmethodID debugStep = nullptr;
+    jmethodID debugInterrupt = nullptr;
+    jmethodID debugProtectedError = nullptr;
+    jmethodID beforeResume = nullptr;
+    jmethodID afterResume = nullptr;
+    jmethodID allocated = nullptr;
+    jmethodID freed = nullptr;
+    jmethodID atomId = nullptr;
+    jmethodID finalizerAttached = nullptr;
+};
+
+template<size_t Count>
+bool resolveStaticMethods(JNIEnv* env, jclass owner, const JniMethod (&methods)[Count])
+{
+    for (const JniMethod& method : methods)
+    {
+        *method.target = env->GetStaticMethodID(owner, method.name, method.signature);
+        if (*method.target == nullptr)
+            return false;
+    }
+    return true;
+}
+
+const HostCallbackSymbols* hostCallbackSymbols(JNIEnv* env)
+{
+    static HostCallbackSymbols symbols;
+    static std::atomic<bool> resolved{false};
+    if (resolved.load(std::memory_order_acquire))
+        return &symbols;
+
+    static std::mutex mutex;
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (resolved.load(std::memory_order_relaxed))
+        return &symbols;
+
+    symbols.dispatcher = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeHostCallbacks");
+    if (symbols.dispatcher == nullptr)
+    {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return nullptr;
+    }
+
+    const JniMethod methods[] = {
+        {"interrupt", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;I)Z", &symbols.interrupt},
+        {"userthread", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;ZJ)V", &symbols.userthread},
+        {"debugBreak", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.debugBreak},
+        {"debugStep", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.debugStep},
+        {"debugInterrupt", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.debugInterrupt},
+        {"debugProtectedError", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.debugProtectedError},
+        {"beforeResume", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.beforeResume},
+        {"afterResume", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.afterResume},
+        {"allocated", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JJJIII)V", &symbols.allocated},
+        {"freed", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;J)V", &symbols.freed},
+        {"atomId", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;Ljava/lang/String;)I", &symbols.atomId},
+        {"finalizerAttached", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;J)V", &symbols.finalizerAttached},
+    };
+    if (!resolveStaticMethods(env, symbols.dispatcher, methods))
+    {
+        env->DeleteGlobalRef(symbols.dispatcher);
+        symbols.dispatcher = nullptr;
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return nullptr;
+    }
+
+    resolved.store(true, std::memory_order_release);
+    return &symbols;
+}
+
+/**
+ * Runs one hook on the instance that owns `state`. A null hook object returns before any JNI call,
+ * which is what keeps the unhooked VM free of boundary crossings.
+ */
+template<typename Callback>
+void invokeHostCallbackOn(NativeScriptInstance* instance, const Callback& callback)
+{
+    if (instance == nullptr || instance->hostCallbacks == nullptr)
+        return;
+    JNIEnv* env = instance->environment();
+    if (env == nullptr)
+        return;
+    const HostCallbackSymbols* symbols = hostCallbackSymbols(env);
+    if (symbols == nullptr)
+        return;
+    callback(env, symbols, instance->hostCallbacks);
+    // The Java side catches what a hook throws; a JNI-level failure would otherwise stay pending
+    // and surface at the next unrelated call.
+    if (env->ExceptionCheck())
+        env->ExceptionClear();
+}
+
+template<typename Callback>
+void invokeHostCallback(lua_State* state, const Callback& callback)
+{
+    invokeHostCallbackOn(static_cast<NativeScriptInstance*>(lua_getthreaddata(state)), callback);
+}
+
+bool hostInterrupt(lua_State* state, int gcState)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr || instance->hostCallbacks == nullptr)
+        return false;
+    JNIEnv* env = instance->environment();
+    if (env == nullptr)
+        return false;
+    const HostCallbackSymbols* symbols = hostCallbackSymbols(env);
+    if (symbols == nullptr)
+        return false;
+
+    const jboolean interrupted =
+        env->CallStaticBooleanMethod(symbols->dispatcher, symbols->interrupt, instance->hostCallbacks, static_cast<jint>(gcState));
+    if (env->ExceptionCheck())
+    {
+        // A hook that failed cannot decline to stop the script, so the failure reads as a break.
+        env->ExceptionClear();
+        instance->context.hostInterrupt = true;
+        return true;
+    }
+    if (interrupted == JNI_TRUE)
+        instance->context.hostInterrupt = true;
+    return interrupted == JNI_TRUE;
+}
+
+void hostUserThread(lua_State* parent, lua_State* child)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(parent != nullptr ? parent : child));
+    if (instance == nullptr && parent != nullptr && child != nullptr && child != parent)
+        instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(child));
+    invokeHostCallbackOn(
+        instance,
+        [parent, child](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(
+                symbols->dispatcher,
+                symbols->userthread,
+                callbacks,
+                parent != nullptr ? JNI_TRUE : JNI_FALSE,
+                static_cast<jlong>(reinterpret_cast<intptr_t>(child))
+            );
+        }
+    );
+}
+
+void hostDebugBreak(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->debugBreak, callbacks);
+        }
+    );
+}
+
+void hostDebugStep(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->debugStep, callbacks);
+        }
+    );
+}
+
+void hostDebugInterrupt(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->debugInterrupt, callbacks);
+        }
+    );
+}
+
+void hostDebugProtectedError(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->debugProtectedError, callbacks);
+        }
+    );
+}
+
+void hostBeforeResume(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->beforeResume, callbacks);
+        }
+    );
+}
+
+void hostAfterResume(lua_State* state)
+{
+    invokeHostCallback(
+        state,
+        [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->afterResume, callbacks);
+        }
+    );
+}
+
+void hostAllocate(lua_State* state, void* block, size_t oldSize, size_t newSize, uint8_t memCat, int tt, int tag)
+{
+    invokeHostCallback(
+        state,
+        [&](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(
+                symbols->dispatcher,
+                symbols->allocated,
+                callbacks,
+                static_cast<jlong>(reinterpret_cast<intptr_t>(block)),
+                static_cast<jlong>(oldSize),
+                static_cast<jlong>(newSize),
+                static_cast<jint>(memCat),
+                static_cast<jint>(tt),
+                static_cast<jint>(tag)
+            );
+        }
+    );
+}
+
+void hostFree(lua_State* state, void* block)
+{
+    invokeHostCallback(
+        state,
+        [&](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->freed, callbacks, static_cast<jlong>(reinterpret_cast<intptr_t>(block)));
+        }
+    );
+}
+
+int16_t hostAtom(lua_State* state, const char* data, size_t length)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr || instance->hostCallbacks == nullptr || data == nullptr)
+        return -1;
+    JNIEnv* env = instance->environment();
+    if (env == nullptr)
+        return -1;
+    const HostCallbackSymbols* symbols = hostCallbackSymbols(env);
+    if (symbols == nullptr)
+        return -1;
+
+    jstring value = newJavaUtf8String(env, std::string_view(data, length));
+    if (value == nullptr)
+    {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return -1;
+    }
+    const jint atom = env->CallStaticIntMethod(symbols->dispatcher, symbols->atomId, instance->hostCallbacks, value);
+    env->DeleteLocalRef(value);
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        return -1;
+    }
+    return static_cast<int16_t>(atom);
+}
+
+void hostFinalizer(lua_State* state, lua_State* co)
+{
+    invokeHostCallback(
+        state,
+        [co](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
+        {
+            env->CallStaticVoidMethod(symbols->dispatcher, symbols->finalizerAttached, callbacks, static_cast<jlong>(reinterpret_cast<intptr_t>(co)));
+        }
+    );
+}
+
 } // namespace
 } // namespace leawind::luau
 
@@ -3472,7 +3828,7 @@ extern "C"
         }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, nullptr, nullptr, static_cast<size_t>(maxMemoryBytes)
+            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, nullptr, nullptr, static_cast<size_t>(maxMemoryBytes), nullptr
         );
         if (env->ExceptionCheck())
             return nullptr;
@@ -3512,7 +3868,8 @@ extern "C"
         jobject hostRegistry,
         jobjectArray globalNamesUtf8,
         jobjectArray globalValues,
-        jlong maxMemoryBytes
+        jlong maxMemoryBytes,
+        jobject hostCallbacks
     )
     {
         using namespace leawind::luau;
@@ -3539,7 +3896,14 @@ extern "C"
         }
 
         auto instance = std::make_unique<NativeScriptInstance>(
-            env, rootModuleName, std::move(moduleBytecodes), hostRegistry, globalNamesUtf8, globalValues, static_cast<size_t>(maxMemoryBytes)
+            env,
+            rootModuleName,
+            std::move(moduleBytecodes),
+            hostRegistry,
+            globalNamesUtf8,
+            globalValues,
+            static_cast<size_t>(maxMemoryBytes),
+            hostCallbacks
         );
         if (env->ExceptionCheck())
             return 0;
@@ -4017,14 +4381,15 @@ extern "C"
         jobject hostRegistry,
         jobjectArray globalNamesUtf8,
         jobjectArray globalValues,
-        jlong maxMemoryBytes
+        jlong maxMemoryBytes,
+        jobject hostCallbacks
     )
     {
         using namespace leawind::luau;
         try
         {
             return createInstanceImpl(
-                env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, globalNamesUtf8, globalValues, maxMemoryBytes
+                env, rootModuleNameUtf8, moduleNamesUtf8, bytecodeArrays, hostRegistry, globalNamesUtf8, globalValues, maxMemoryBytes, hostCallbacks
             );
         }
         catch (const std::exception& exception)

@@ -214,7 +214,8 @@ public final class CompiledChunk implements AutoCloseable {
         bytecodes,
         contract.modules(),
         config.maxMemoryBytes(),
-        config.globals());
+        config.globals(),
+        config.hostCallbacks());
   }
 
   /**

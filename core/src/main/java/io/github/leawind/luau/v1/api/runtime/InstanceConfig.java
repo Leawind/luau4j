@@ -27,15 +27,17 @@ import java.util.Objects;
  * @param maxMemoryBytes the hard heap limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
  *     #MAX_MEMORY_BYTES}
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
+ * @param hostCallbacks the VM callback hooks, never null; {@link HostCallbacks#EMPTY} installs none
  */
-public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> globals) {
+public record InstanceConfig(
+    long maxMemoryBytes, Map<String, LuauMember> globals, HostCallbacks hostCallbacks) {
   /** The smallest heap limit a VM accepts: 16 MiB. */
   public static final long MIN_MEMORY_BYTES = 16L * 1024 * 1024;
 
   /** The largest heap limit a VM accepts: 1 GiB. */
   public static final long MAX_MEMORY_BYTES = 1024L * 1024 * 1024;
 
-  /** The default configuration: a 64 MiB VM heap limit and no globals. */
+  /** The default configuration: a 64 MiB VM heap limit, no globals and no host callbacks. */
   public static final InstanceConfig DEFAULT = new InstanceConfig(64L * 1024 * 1024, Map.of());
 
   /** Rejects a heap limit outside the supported range and globals the VM cannot expose. */
@@ -49,6 +51,7 @@ public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> global
               + " bytes");
     }
     Objects.requireNonNull(globals, "globals");
+    Objects.requireNonNull(hostCallbacks, "hostCallbacks");
     for (Map.Entry<String, LuauMember> entry : globals.entrySet()) {
       GlobalNames.requireValid(entry.getKey());
       LuauMember value = Objects.requireNonNull(entry.getValue(), "global value");
@@ -66,5 +69,15 @@ public record InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> global
    */
   public InstanceConfig(long maxMemoryBytes) {
     this(maxMemoryBytes, Map.of());
+  }
+
+  /**
+   * Configures a VM heap limit and globals, without host callbacks.
+   *
+   * @param maxMemoryBytes the hard heap limit in bytes
+   * @param globals the values the VM exposes as globals, keyed by the name scripts use
+   */
+  public InstanceConfig(long maxMemoryBytes, Map<String, LuauMember> globals) {
+    this(maxMemoryBytes, globals, HostCallbacks.EMPTY);
   }
 }
