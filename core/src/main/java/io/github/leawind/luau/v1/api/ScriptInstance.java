@@ -471,7 +471,7 @@ public final class ScriptInstance implements AutoCloseable {
    * Returns the debugger bound to this instance.
    *
    * <p>The debugger accepts calls only from the owner thread and only while the instance is idle or
-   * paused.
+   * paused; inspecting the paused program additionally requires the instance to be paused.
    *
    * @return the owner-thread debugger of this instance
    */
@@ -604,6 +604,24 @@ public final class ScriptInstance implements AutoCloseable {
     checkNotRunning();
   }
 
+  synchronized void checkDebuggerPausedAccess() {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (pausedOperation == null) {
+      throw new IllegalStateException("Script instance is not paused");
+    }
+  }
+
+  synchronized long debuggerHandle() {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    return nativeHandle;
+  }
+
   synchronized int updateBreakpoint(String moduleName, int line, boolean enabled) {
     checkDebuggerAccess(false);
     return NativeBindings.setBreakpoint(
@@ -661,6 +679,7 @@ public final class ScriptInstance implements AutoCloseable {
     PausedOperation operation = pausedOperation;
     HostCallContext hostContext = pausedHostContext;
     ExecutionScope scope = pausedScope;
+    debugger.invalidatePause();
     beginInvocation();
     try {
       ExecutionResult result =
@@ -684,6 +703,7 @@ public final class ScriptInstance implements AutoCloseable {
       throw new IllegalStateException("Script instance is not paused");
     }
 
+    debugger.invalidatePause();
     ExecutionResult result =
         NativeResultDecoder.decodeExecutionResult(
             NativeBindings.terminatePausedInstance(nativeHandle));
@@ -726,6 +746,7 @@ public final class ScriptInstance implements AutoCloseable {
     pausedHostContext = null;
     pausedScope = null;
     pauseInfo = null;
+    debugger.invalidatePause();
   }
 
   private static ExecutionBudget effectiveBudget(ExecutionBudget budget, ExecutionScope scope) {
