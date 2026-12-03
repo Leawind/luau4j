@@ -372,6 +372,59 @@ class HostValuesTest {
     assertThrows(IllegalArgumentException.class, () -> LuauTable.of("member", unsupported));
   }
 
+  @Test
+  void hostFunctionsCarriedByValuesReachTheScript() {
+    HostFunction constant = (context, arguments) -> List.of(new LuauNumber(42));
+    LuauTable carried = LuauTable.of("constant", constant);
+
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { make: () -> any }",
+                () -> LuauTable.of("make", (HostFunction) (context, arguments) -> List.of(carried)),
+                """
+                local host = require("test/values@1")
+                return {
+                    fromArgument = function(value: any): number
+                        return value.constant()
+                    end,
+                    fromReturn = function(): number
+                        return host.make().constant()
+                    end,
+                }
+                """);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      assertEquals(
+          List.of(new LuauNumber(42)),
+          completed(instance.invokeExport("fromArgument", List.of(carried))).values());
+      assertEquals(
+          List.of(new LuauNumber(42)),
+          completed(instance.invokeExport("fromReturn", List.of())).values());
+    }
+  }
+
+  @Test
+  void hostTablesCarryingFunctionsCannotBeHandedBack() {
+    HostFunction constant = (context, arguments) -> List.of(new LuauNumber(42));
+
+    try (CompiledChunk chunk =
+            LuauRuntime.compile(
+                    "main",
+                    Map.of("main", "return { pass = function(value: any): any return value end }"))
+                .chunk()
+                .orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class,
+              instance.invokeExport("pass", List.of(LuauTable.of("constant", constant))));
+      assertTrue(failure.message().contains("function"), failure::message);
+    }
+  }
+
   private static LuauTable vector(double x, double y, double z, LuauTable metatable) {
     return LuauTable.builder()
         .field("x", new LuauNumber(x))

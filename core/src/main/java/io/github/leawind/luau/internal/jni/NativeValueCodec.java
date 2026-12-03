@@ -1,5 +1,6 @@
 package io.github.leawind.luau.internal.jni;
 
+import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
@@ -20,9 +21,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 public final class NativeValueCodec {
   static final int TABLE_KIND = 6;
+  static final int FUNCTION_KIND = 8;
 
   private static final int NIL = 0;
   private static final int BOOLEAN = 1;
@@ -32,6 +35,7 @@ public final class NativeValueCodec {
   private static final int ARRAY = 5;
   private static final int TABLE = TABLE_KIND;
   private static final int VECTOR = 7;
+  private static final int FUNCTION = FUNCTION_KIND;
   private static final int MAX_DEPTH = 32;
   private static final int MAX_NODES = 10_000;
   private static final int MAX_STRING_BYTES = 512 * 1024;
@@ -45,10 +49,23 @@ public final class NativeValueCodec {
     return Arrays.stream(values).map(value -> fromNativeValue(value, budget, 0)).toList();
   }
 
-  public static NativeValue[] toNativeValues(List<LuauValue> values) {
+  /**
+   * Encodes values that enter a VM as data.
+   *
+   * <p>A host function inside a table is encoded as a reference the VM resolves back to the
+   * function, so the whole host tree crosses the boundary the same way whether it arrives as an
+   * argument, a return value, a module export or an instance global.
+   *
+   * @param values the values a VM is about to receive
+   * @param sharedFunctionPath resolves the registry path a host function is pushed from
+   * @return the encoded values, in order
+   */
+  public static NativeValue[] toNativeValues(
+      List<LuauValue> values, Function<HostFunction, String> sharedFunctionPath) {
+    Objects.requireNonNull(sharedFunctionPath, "sharedFunctionPath");
     Budget budget = new Budget();
     return values.stream()
-        .map(value -> toNativeValue(value, budget, 0))
+        .map(value -> toNativeValue(value, budget, 0, sharedFunctionPath))
         .toArray(NativeValue[]::new);
   }
 
@@ -57,21 +74,24 @@ public final class NativeValueCodec {
    *
    * <p>Only the parts that carry payload count: strings, buffers, vectors, table keys and the
    * tables themselves. A host function is behaviour rather than data and does not count, which is
-   * what lets a host table be configured as a global.
+   * what lets a host tree be configured as a global.
    *
    * @param values the values a VM is about to receive
    * @throws IllegalArgumentException if a value breaks a boundary limit
    * @throws NullPointerException if a value is null
    */
-  public static void requireWithinBoundary(List<LuauValue> values) {
+  public static void requireWithinBoundary(List<? extends LuauMember> values) {
     Budget budget = new Budget();
-    for (LuauValue value : values) {
+    for (LuauMember value : values) {
       checkBoundary(value, budget, 0);
     }
   }
 
-  private static void checkBoundary(LuauValue value, Budget budget, int depth) {
-    Objects.requireNonNull(value, "value");
+  private static void checkBoundary(LuauMember member, Budget budget, int depth) {
+    Objects.requireNonNull(member, "member");
+    if (!(member instanceof LuauValue value)) {
+      return;
+    }
     budget.visit(depth);
     if (value instanceof LuauVector) {
       budget.addVectorBytes();
@@ -86,9 +106,7 @@ public final class NativeValueCodec {
     } else if (value instanceof LuauTable tableValue) {
       for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
         budget.addStringBytes(entry.getKey().getBytes(StandardCharsets.UTF_8).length);
-        if (entry.getValue() instanceof LuauValue member) {
-          checkBoundary(member, budget, depth + 1);
-        }
+        checkBoundary(entry.getValue(), budget, depth + 1);
       }
       tableValue.metatable().ifPresent(metatable -> checkBoundary(metatable, budget, depth + 1));
     }
@@ -181,7 +199,11 @@ public final class NativeValueCodec {
     };
   }
 
-  private static NativeValue toNativeValue(LuauValue value, Budget budget, int depth) {
+  private static NativeValue toNativeValue(
+      LuauValue value,
+      Budget budget,
+      int depth,
+      Function<HostFunction, String> sharedFunctionPath) {
     Objects.requireNonNull(value, "value");
     budget.visit(depth);
     if (value instanceof LuauNil) {
@@ -211,7 +233,7 @@ public final class NativeValueCodec {
     if (value instanceof LuauArray arrayValue) {
       NativeValue[] elements =
           arrayValue.values().stream()
-              .map(element -> toNativeValue(element, budget, depth + 1))
+              .map(element -> toNativeValue(element, budget, depth + 1, sharedFunctionPath))
               .toArray(NativeValue[]::new);
       return new NativeValue(ARRAY, false, 0, 0, 0, 0, null, elements, null);
     }
@@ -220,19 +242,32 @@ public final class NativeValueCodec {
       NativeValue[] elements = new NativeValue[keysUtf8.length];
       int index = 0;
       for (Map.Entry<String, LuauMember> entry : tableValue.values().entrySet()) {
-        if (!(entry.getValue() instanceof LuauValue member)) {
-          throw new IllegalArgumentException(
-              "A host value cannot carry a host function: " + entry.getKey());
-        }
         keysUtf8[index] = entry.getKey().getBytes(StandardCharsets.UTF_8);
         budget.addStringBytes(keysUtf8[index].length);
-        elements[index] = toNativeValue(member, budget, depth + 1);
+        elements[index] = toNativeMember(entry.getValue(), budget, depth + 1, sharedFunctionPath);
         ++index;
       }
       return new NativeValue(
           TABLE, false, 0, 0, 0, 0, null, elements, keysUtf8, tableValue.metatable().orElse(null));
     }
     throw new IllegalArgumentException("Unsupported Luau value type: " + value.getClass());
+  }
+
+  private static NativeValue toNativeMember(
+      LuauMember member,
+      Budget budget,
+      int depth,
+      Function<HostFunction, String> sharedFunctionPath) {
+    if (member instanceof LuauValue value) {
+      return toNativeValue(value, budget, depth, sharedFunctionPath);
+    }
+    if (member instanceof HostFunction function) {
+      byte[] path = sharedFunctionPath.apply(function).getBytes(StandardCharsets.UTF_8);
+      return new NativeValue(FUNCTION, false, 0, 0, 0, 0, path, null, null);
+    }
+    throw new IllegalArgumentException(
+        "A host table member must be a LuauValue or a HostFunction, not "
+            + member.getClass().getName());
   }
 
   private static String decodeUtf8(byte[] bytes, String name) {

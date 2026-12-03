@@ -74,6 +74,7 @@ The root module must return a table.
 
 A script reaches Java only through what the host supplies: data and behaviour.
 A host table carries methods, and its metatable defines the operators a script applies to it.
+A host function can be a member of any table the host hands over, and a table anywhere in a host value keeps its metatable.
 Instance globals put the same values in reach of every module of a script.
 What a script hands back to the host is data.
 
@@ -106,6 +107,7 @@ The type of the export states the operators as well: `typeof(setmetatable(...))`
 
 The contract the program is compiled with declares the type of each global.
 The configuration of an instance fixes the heap limit and supplies the value of each global.
+A global is a host value or a host function, so a script can call `emit(...)` directly instead of reaching through a table.
 
 ```java
 var source = "return { x = function(): number return origin.x end }";

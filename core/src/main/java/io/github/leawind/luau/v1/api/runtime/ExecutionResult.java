@@ -65,6 +65,10 @@ public sealed interface ExecutionResult
    * <p>The message is the Luau error text; for a host function failure it is the message of the
    * {@code HostCallException} that function threw.
    *
+   * <p>A script error, a host function that failed and a value the boundary refused all arrive as
+   * this type, because Luau carries an error as one value: the message distinguishes them, and a
+   * script location, when Luau reports one, is part of that message.
+   *
    * @param message the error text
    * @param metrics the resource usage of the invocation
    */

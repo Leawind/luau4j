@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -42,9 +43,9 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
-  private final Map<String, LuauValue> globals;
+  private final Map<String, LuauMember> globals;
   private final byte[][] globalNamesUtf8;
-  private final LuauValue[] globalValues;
+  private final LuauMember[] globalValues;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
   private NativeHostRegistry hostRegistry;
@@ -63,7 +64,7 @@ public final class ScriptInstance implements AutoCloseable {
       byte[][] bytecodes,
       List<HostModule> hostModules,
       long maxMemoryBytes,
-      Map<String, LuauValue> globals) {
+      Map<String, LuauMember> globals) {
     this.rootModuleNameUtf8 =
         Objects.requireNonNull(rootModuleNameUtf8, "rootModuleNameUtf8").clone();
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
@@ -72,15 +73,15 @@ public final class ScriptInstance implements AutoCloseable {
     this.maxMemoryBytes = maxMemoryBytes;
     this.globals = Objects.requireNonNull(globals, "globals");
     this.globalNamesUtf8 = new byte[globals.size()][];
-    List<LuauValue> globalValueList = new ArrayList<>(globals.size());
+    List<LuauMember> globalValueList = new ArrayList<>(globals.size());
     int globalIndex = 0;
-    for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+    for (Map.Entry<String, LuauMember> entry : globals.entrySet()) {
       this.globalNamesUtf8[globalIndex] = entry.getKey().getBytes(StandardCharsets.UTF_8);
       globalValueList.add(entry.getValue());
       ++globalIndex;
     }
     NativeValueCodec.requireWithinBoundary(globalValueList);
-    this.globalValues = globalValueList.toArray(LuauValue[]::new);
+    this.globalValues = globalValueList.toArray(LuauMember[]::new);
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
     this.hostRegistry.registerGlobals(this.globals);
@@ -300,7 +301,8 @@ public final class ScriptInstance implements AutoCloseable {
    * Invokes a function from the root module's stored export table.
    *
    * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order
+   * @param arguments the arguments to pass, in order; a table among them may carry host functions
+   *     and a metatable
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
@@ -316,7 +318,8 @@ public final class ScriptInstance implements AutoCloseable {
    * Invokes an exported function with an explicit budget.
    *
    * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order
+   * @param arguments the arguments to pass, in order; a table among them may carry host functions
+   *     and a metatable
    * @param budget the limits for this invocation
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
@@ -334,7 +337,8 @@ public final class ScriptInstance implements AutoCloseable {
    * Invokes an exported function with Java-only host capabilities.
    *
    * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order
+   * @param arguments the arguments to pass, in order; a table among them may carry host functions
+   *     and a metatable
    * @param hostContext the capabilities passed to every host call of this invocation
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
@@ -352,7 +356,8 @@ public final class ScriptInstance implements AutoCloseable {
    * Invokes an exported function with explicit host capabilities and limits.
    *
    * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order
+   * @param arguments the arguments to pass, in order; a table among them may carry host functions
+   *     and a metatable
    * @param hostContext the capabilities passed to every host call of this invocation
    * @param budget the limits for this invocation
    * @return the execution result
@@ -375,7 +380,8 @@ public final class ScriptInstance implements AutoCloseable {
    * faults the instance.
    *
    * @param name the field name in the export table
-   * @param arguments the arguments to pass, in order
+   * @param arguments the arguments to pass, in order; a table among them may carry host functions
+   *     and a metatable
    * @param hostContext the capabilities passed to every host call of this invocation
    * @param scope the operation whose remaining budget this invocation consumes
    * @return the execution result
@@ -415,7 +421,8 @@ public final class ScriptInstance implements AutoCloseable {
       return result;
     }
 
-    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
+    var nativeArguments =
+        NativeValueCodec.toNativeValues(List.copyOf(arguments), hostRegistry::sharedFunctionPath);
     hostRegistry.registerValues(arguments);
     beginInvocation();
     try {

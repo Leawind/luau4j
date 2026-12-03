@@ -7,10 +7,10 @@ import java.util.List;
 /**
  * A Java function exposed through a registered host module.
  *
- * <p>A host function is a {@link LuauMember}: it sits in the table a module exports, and the script
- * calls it directly or through a metamethod. A value a host function returns carries data; the
- * metatable of a returned table may still name host functions, so a result keeps the methods and
- * operators of the type it represents.
+ * <p>A host function is a {@link LuauMember}: it sits in the table a module exports, stands alone
+ * as an instance global, or travels as a member of any value the host hands to a script. The script
+ * calls it directly or through a metamethod, and a table a host function returns may carry host
+ * functions of its own, so a result keeps the methods and operators of the type it represents.
  *
  * <p>Host functions run on the owner thread of the script instance that called them, inside the
  * invocation that called them, and share its budget: every call counts against the host-call limit,
