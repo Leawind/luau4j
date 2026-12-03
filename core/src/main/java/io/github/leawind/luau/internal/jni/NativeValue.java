@@ -4,6 +4,9 @@ public record NativeValue(
     int kind,
     boolean booleanValue,
     double numberValue,
+    float x,
+    float y,
+    float z,
     byte[] bytes,
     NativeValue[] elements,
     byte[][] keysUtf8) {
