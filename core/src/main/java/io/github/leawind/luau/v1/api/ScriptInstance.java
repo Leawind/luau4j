@@ -751,7 +751,7 @@ public final class ScriptInstance implements AutoCloseable {
       return new ExecutionResult.Paused(paused.pauseInfo(), metrics);
     }
     if (result instanceof ExecutionResult.RuntimeFailed failed) {
-      return new ExecutionResult.RuntimeFailed(failed.message(), metrics);
+      return new ExecutionResult.RuntimeFailed(failed.message(), failed.errorValue(), metrics);
     }
     if (result instanceof ExecutionResult.LimitExceeded exceeded) {
       return new ExecutionResult.LimitExceeded(exceeded.kind(), exceeded.message(), metrics);

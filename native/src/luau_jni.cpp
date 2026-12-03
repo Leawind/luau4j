@@ -456,6 +456,9 @@ struct JniSymbols
     jclass pauseInfo = nullptr;
     jmethodID pauseInfoConstructor = nullptr;
 
+    jclass errorValue = nullptr;
+    jmethodID errorValueConstructor = nullptr;
+
     jclass executionResult = nullptr;
     jmethodID executionResultConstructor = nullptr;
 
@@ -562,6 +565,7 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
         &symbols.exception,
         &symbols.stackFrame,
         &symbols.pauseInfo,
+        &symbols.errorValue,
         &symbols.executionResult,
         &symbols.compilationDiagnostic,
         &symbols.hostRegistry,
@@ -682,6 +686,19 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.pauseInfo, pauseInfoMethods))
         return false;
 
+    symbols.errorValue = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeErrorValue");
+    if (symbols.errorValue == nullptr)
+        return false;
+    const JniMethod errorValueMethods[] = {
+        {
+            "<init>",
+            "(Lio/github/leawind/luau/internal/jni/NativeValue;[B)V",
+            &symbols.errorValueConstructor,
+        },
+    };
+    if (!resolveMethods(env, symbols.errorValue, errorValueMethods))
+        return false;
+
     symbols.executionResult = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeExecutionResult");
     if (symbols.executionResult == nullptr)
         return false;
@@ -689,7 +706,8 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         {
             "<init>",
             "(I[Lio/github/leawind/luau/internal/jni/NativeValue;[BJJJJJJ"
-            "Lio/github/leawind/luau/internal/jni/NativePauseInfo;)V",
+            "Lio/github/leawind/luau/internal/jni/NativePauseInfo;"
+            "Lio/github/leawind/luau/internal/jni/NativeErrorValue;)V",
             &symbols.executionResultConstructor,
         },
     };
@@ -1123,9 +1141,25 @@ std::string boundedErrorMessage(std::string_view message)
 
 std::string luaError(lua_State* state)
 {
+    const int type = lua_type(state, -1);
+    if (type != LUA_TSTRING && type != LUA_TNUMBER)
+        return std::string("Luau error of type ") + lua_typename(state, type);
+
+    // A number is converted in place, so its text is read from a copy and the error value on the
+    // stack keeps its type.
+    const bool converted = type == LUA_TNUMBER;
+    if (converted && !lua_checkstack(state, 1))
+        return std::string("Luau error of type ") + lua_typename(state, type);
+    if (converted)
+        lua_pushvalue(state, -1);
+
     size_t length = 0;
     const char* message = lua_tolstring(state, -1, &length);
-    return message == nullptr ? "Unknown Luau error" : boundedErrorMessage(std::string_view(message, length));
+    const std::string result =
+        message == nullptr ? std::string("Luau error of type ") + lua_typename(state, type) : boundedErrorMessage(std::string_view(message, length));
+    if (converted)
+        lua_pop(state, 1);
+    return result;
 }
 
 std::string debugModuleName(const NativeScriptInstance& instance, const char* source)
@@ -2736,6 +2770,45 @@ jobject newNativePauseInfo(JNIEnv* env, const PauseSnapshot& pause)
     return result;
 }
 
+/** Builds an error value from either the decoded value or the Luau type name it degrades to. */
+jobject newNativeErrorValue(JNIEnv* env, jobject value, jbyteArray typeName)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    return env->NewObject(symbols->errorValue, symbols->errorValueConstructor, value, typeName);
+}
+
+/**
+ * Reads the error object Luau left at the top of the thread stack.
+ *
+ * The object is decoded with the value encoder, so an error that can cross the value boundary
+ * arrives as the value itself; one that cannot keeps only its Luau type name. The stack is left
+ * as it was, and no script code runs here: the error object is never converted to text through
+ * __tostring.
+ */
+jobject decodeErrorValue(JNIEnv* env, lua_State* thread)
+{
+    ValueCodecContext context;
+    jobject value = convertValue(env, thread, -1, context, 0);
+    if (value != nullptr)
+    {
+        jobject result = newNativeErrorValue(env, value, nullptr);
+        env->DeleteLocalRef(value);
+        return result;
+    }
+    if (env->ExceptionCheck())
+        return nullptr;
+
+    const std::string typeName(lua_typename(thread, lua_type(thread, -1)));
+    jbyteArray typeNameBytes = newByteArray(env, typeName);
+    if (typeNameBytes == nullptr)
+        return nullptr;
+    jobject result = newNativeErrorValue(env, nullptr, typeNameBytes);
+    env->DeleteLocalRef(typeNameBytes);
+    return result;
+}
+
 jobject newNativeExecutionResult(
     JNIEnv* env,
     int status,
@@ -2743,7 +2816,8 @@ jobject newNativeExecutionResult(
     std::string_view message,
     uint64_t elapsedNanos,
     const ExecutionContext& context,
-    const PauseSnapshot* pause = nullptr
+    const PauseSnapshot* pause = nullptr,
+    jobject errorValue = nullptr
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -2774,7 +2848,8 @@ jobject newNativeExecutionResult(
         static_cast<jlong>(context.peakMemory),
         static_cast<jlong>(context.hostCalls),
         static_cast<jlong>(context.hostOutputBytes),
-        pauseInfo
+        pauseInfo,
+        errorValue
     );
     if (messageBytes != nullptr)
         env->DeleteLocalRef(messageBytes);
@@ -2878,9 +2953,17 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         else if (executionStatus == LUA_ERRMEM)
             status = EXECUTION_MEMORY_LIMIT;
         context.lastStatus = status;
-        return newNativeExecutionResult(
-            env, status, nullptr, executionFailureMessage(thread, status, executionStatus), context.elapsedNanos, context
+        // Luau leaves the value it raised at the top of the thread stack, except when a yield ended
+        // the resume and when a reached limit is reported as the limit instead of as that value.
+        jobject errorValue = status == EXECUTION_RUNTIME_FAILED && executionStatus != LUA_YIELD ? decodeErrorValue(env, thread) : nullptr;
+        if (errorValue == nullptr && env->ExceptionCheck())
+            return nullptr;
+        jobject result = newNativeExecutionResult(
+            env, status, nullptr, executionFailureMessage(thread, status, executionStatus), context.elapsedNanos, context, nullptr, errorValue
         );
+        if (errorValue != nullptr)
+            env->DeleteLocalRef(errorValue);
+        return result;
     }
 
     if (captureExports)
@@ -2993,7 +3076,14 @@ jobject executeChunk(
     if (loadStatus != LUA_OK)
     {
         context.lastStatus = loadStatus == LUA_ERRMEM ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
-        return newNativeExecutionResult(env, context.lastStatus, nullptr, luaError(thread), context.elapsedNanos, context);
+        jobject errorValue = context.lastStatus == EXECUTION_RUNTIME_FAILED ? decodeErrorValue(env, thread) : nullptr;
+        if (errorValue == nullptr && env->ExceptionCheck())
+            return nullptr;
+        jobject result =
+            newNativeExecutionResult(env, context.lastStatus, nullptr, luaError(thread), context.elapsedNanos, context, nullptr, errorValue);
+        if (errorValue != nullptr)
+            env->DeleteLocalRef(errorValue);
+        return result;
     }
     rememberModuleClosure(instance, thread, chunk, -1);
 

@@ -5,12 +5,14 @@ import io.github.leawind.luau.v1.api.compile.SourceRange;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.debug.SourceLocation;
 import io.github.leawind.luau.v1.api.debug.StackFrame;
+import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 public final class NativeResultDecoder {
   private NativeResultDecoder() {}
@@ -28,11 +30,12 @@ public final class NativeResultDecoder {
         result.messageUtf8() == null
             ? ""
             : new String(result.messageUtf8(), StandardCharsets.UTF_8);
+    Optional<ErrorValue> errorValue = decodeErrorValue(result.errorValue());
     return switch (result.status()) {
       case 0 ->
           new ExecutionResult.Completed(
               NativeValueCodec.fromNativeValues(result.values()), metrics);
-      case 1 -> new ExecutionResult.RuntimeFailed(message, metrics);
+      case 1 -> new ExecutionResult.RuntimeFailed(message, errorValue, metrics);
       case 2 ->
           new ExecutionResult.LimitExceeded(
               ExecutionResult.LimitExceeded.Kind.RUNTIME, message, metrics);
@@ -42,7 +45,7 @@ public final class NativeResultDecoder {
       case 4 ->
           new ExecutionResult.LimitExceeded(
               ExecutionResult.LimitExceeded.Kind.MEMORY, message, metrics);
-      case 5 -> new ExecutionResult.RuntimeFailed(message, metrics);
+      case 5 -> new ExecutionResult.RuntimeFailed(message, errorValue, metrics);
       case 6 ->
           new ExecutionResult.LimitExceeded(
               ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, message, metrics);
@@ -56,6 +59,27 @@ public final class NativeResultDecoder {
       case 10 -> new ExecutionResult.Terminated(message, metrics);
       default -> throw new LinkageError("Unknown native execution status: " + result.status());
     };
+  }
+
+  /**
+   * Decodes the error value Luau raised.
+   *
+   * @param nativeError the encoded error value, or null when the failure carried none
+   * @return the error value, empty when the failure carried none
+   */
+  public static Optional<ErrorValue> decodeErrorValue(NativeErrorValue nativeError) {
+    if (nativeError == null) {
+      return Optional.empty();
+    }
+    NativeValue value = nativeError.value();
+    if (value != null) {
+      return Optional.of(new ErrorValue.Data(NativeValueCodec.fromNativeValue(value)));
+    }
+    byte[] typeUtf8 = nativeError.luauTypeUtf8();
+    if (typeUtf8 == null) {
+      throw new LinkageError("Native error value carried neither a value nor a type name");
+    }
+    return Optional.of(new ErrorValue.Opaque(new String(typeUtf8, StandardCharsets.UTF_8)));
   }
 
   public static PauseInfo decodePauseInfo(NativePauseInfo nativePause) {

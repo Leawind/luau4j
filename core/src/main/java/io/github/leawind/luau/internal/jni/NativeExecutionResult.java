@@ -10,7 +10,8 @@ public record NativeExecutionResult(
     long peakMemoryBytes,
     long hostCalls,
     long hostOutputBytes,
-    NativePauseInfo pauseInfo) {
+    NativePauseInfo pauseInfo,
+    NativeErrorValue errorValue) {
   public NativeExecutionResult {
     values = values == null ? new NativeValue[0] : values.clone();
     messageUtf8 = messageUtf8 == null ? null : messageUtf8.clone();
