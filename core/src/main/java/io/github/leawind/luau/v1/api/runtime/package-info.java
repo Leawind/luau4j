@@ -8,5 +8,8 @@
  *
  * <p>Every outcome carries the resource usage that produced it, so a host can account for what a
  * sandbox consumed without instrumenting it.
+ *
+ * <p>A runtime failure carries the value that Luau raised, as data when the value can cross the
+ * boundary and as its Luau type name otherwise, so a host reads what a script raised.
  */
 package io.github.leawind.luau.v1.api.runtime;

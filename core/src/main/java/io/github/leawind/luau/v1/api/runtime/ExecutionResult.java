@@ -4,6 +4,7 @@ import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Result of one sandboxed Luau execution.
@@ -69,13 +70,22 @@ public sealed interface ExecutionResult
    * carries an error as one value, so the message is the only distinction, and it holds the script
    * location when Luau reports one.
    *
-   * @param message the error text
+   * <p>The error value is the value Luau raised. It is empty when the failure was not raised as a
+   * value, as when a return value cannot be transferred across the boundary. When the value is a
+   * string or a number, the message is its text; otherwise the message names its Luau type, for
+   * example {@code "Luau error of type table"}, and the value itself is available through {@link
+   * ErrorValue}.
+   *
+   * @param message the error text, at most 64 KiB
+   * @param errorValue the error value Luau raised, empty when the failure has none
    * @param metrics the resource usage of the invocation
    */
-  record RuntimeFailed(String message, ExecutionMetrics metrics) implements ExecutionResult {
+  record RuntimeFailed(String message, Optional<ErrorValue> errorValue, ExecutionMetrics metrics)
+      implements ExecutionResult {
     /** Rejects null arguments. */
     public RuntimeFailed {
       Objects.requireNonNull(message, "message");
+      Objects.requireNonNull(errorValue, "errorValue");
       Objects.requireNonNull(metrics, "metrics");
     }
   }

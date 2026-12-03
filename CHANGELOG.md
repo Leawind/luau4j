@@ -6,6 +6,8 @@ Breaking changes:
 
 - A host module exports one table rather than a flat set of functions.
   A host that supplies an export table returns the table itself.
+- `ExecutionResult.RuntimeFailed` carries the error value Luau raised, as `ErrorValue`, beside the message.
+  A non-string error keeps the value itself when it is data and its Luau type name otherwise, so it no longer reads `Unknown Luau error`.
 
 Changes:
 

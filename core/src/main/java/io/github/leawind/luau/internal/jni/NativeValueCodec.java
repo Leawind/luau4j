@@ -49,6 +49,16 @@ public final class NativeValueCodec {
   }
 
   /**
+   * Decodes one value that left a VM.
+   *
+   * @param value the encoded value
+   * @return the value
+   */
+  public static LuauValue fromNativeValue(NativeValue value) {
+    return fromNativeValue(value, new Budget(), 0);
+  }
+
+  /**
    * Encodes values that enter a VM as data.
    *
    * <p>A host function inside a table is encoded as the function itself, so the whole host tree
