@@ -2,6 +2,7 @@ package io.github.leawind.luau.internal.jni;
 
 import io.github.leawind.luau.internal.loader.NativeLibraryLoader;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
+import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 
 public final class NativeBindings {
@@ -56,7 +57,8 @@ public final class NativeBindings {
       NativeHostRegistry hostRegistry,
       byte[][] globalNamesUtf8,
       LuauMember[] globalValues,
-      long maxMemoryBytes);
+      long maxMemoryBytes,
+      HostCallbacks hostCallbacks);
 
   public static native NativeExecutionResult executeInstance(
       long handle,

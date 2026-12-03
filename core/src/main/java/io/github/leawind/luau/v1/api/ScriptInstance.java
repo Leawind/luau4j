@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
@@ -51,6 +52,7 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
+  private final HostCallbacks hostCallbacks;
   private final byte[][] globalNamesUtf8;
   private final LuauMember[] globalValues;
   private final ScriptDebugger debugger;
@@ -72,13 +74,18 @@ public final class ScriptInstance implements AutoCloseable {
       byte[][] bytecodes,
       List<HostModule> hostModules,
       long maxMemoryBytes,
-      Map<String, LuauMember> globals) {
+      Map<String, LuauMember> globals,
+      HostCallbacks hostCallbacks) {
     this.rootModuleNameUtf8 =
         Objects.requireNonNull(rootModuleNameUtf8, "rootModuleNameUtf8").clone();
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
     this.bytecodes = deepClone(bytecodes, "bytecodes");
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     this.maxMemoryBytes = maxMemoryBytes;
+    Objects.requireNonNull(hostCallbacks, "hostCallbacks");
+    // An explicit EMPTY means the same as installing nothing, which keeps the VM paths free of
+    // boundary crossings.
+    this.hostCallbacks = hostCallbacks == HostCallbacks.EMPTY ? null : hostCallbacks;
     Objects.requireNonNull(globals, "globals");
     this.globalNamesUtf8 = new byte[globals.size()][];
     List<LuauMember> globalValueList = new ArrayList<>(globals.size());
@@ -100,7 +107,8 @@ public final class ScriptInstance implements AutoCloseable {
             this.hostRegistry,
             this.globalNamesUtf8,
             this.globalValues,
-            maxMemoryBytes);
+            maxMemoryBytes,
+            this.hostCallbacks);
     this.debugger = new ScriptDebugger(this);
   }
 
@@ -480,8 +488,13 @@ public final class ScriptInstance implements AutoCloseable {
               replacementRegistry,
               globalNamesUtf8,
               globalValues,
-              maxMemoryBytes);
-      NativeBindings.closeInstance(nativeHandle);
+              maxMemoryBytes,
+              hostCallbacks);
+      // The handle is cleared first so that a host callback raised while the old VM is torn down
+      // finds the instance closed instead of reaching a half-freed VM.
+      long previous = nativeHandle;
+      nativeHandle = 0;
+      NativeBindings.closeInstance(previous);
       nativeHandle = replacement;
       hostRegistry = replacementRegistry;
       faulted = false;
@@ -510,8 +523,10 @@ public final class ScriptInstance implements AutoCloseable {
     writeLock.lock();
     try {
       if (nativeHandle != 0) {
-        NativeBindings.closeInstance(nativeHandle);
+        // Cleared before the close for the same reason as in reset: teardown raises host callbacks.
+        long previous = nativeHandle;
         nativeHandle = 0;
+        NativeBindings.closeInstance(previous);
         clearPause();
         clearYield();
         for (byte[] bytecode : bytecodes) {
