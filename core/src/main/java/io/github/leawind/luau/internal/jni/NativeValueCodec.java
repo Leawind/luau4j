@@ -8,6 +8,7 @@ import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
+import io.github.leawind.luau.v1.api.value.LuauVector;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -26,6 +27,7 @@ public final class NativeValueCodec {
   private static final int BUFFER = 4;
   private static final int ARRAY = 5;
   private static final int TABLE = 6;
+  private static final int VECTOR = 7;
   private static final int MAX_DEPTH = 32;
   private static final int MAX_NODES = 10_000;
   private static final int MAX_STRING_BYTES = 512 * 1024;
@@ -93,6 +95,10 @@ public final class NativeValueCodec {
         budget.addBufferBytes(bytes.length);
         yield new LuauBuffer(bytes);
       }
+      case VECTOR -> {
+        budget.addVectorBytes();
+        yield new LuauVector(value.x(), value.y(), value.z());
+      }
       case ARRAY ->
           new LuauArray(
               Arrays.stream(Objects.requireNonNull(value.elements(), "Native array elements"))
@@ -124,30 +130,35 @@ public final class NativeValueCodec {
     Objects.requireNonNull(value, "value");
     budget.visit(depth);
     if (value instanceof LuauNil) {
-      return new NativeValue(NIL, false, 0, null, null, null);
+      return new NativeValue(NIL, false, 0, 0, 0, 0, null, null, null);
     }
     if (value instanceof LuauBoolean booleanValue) {
-      return new NativeValue(BOOLEAN, booleanValue.value(), 0, null, null, null);
+      return new NativeValue(BOOLEAN, booleanValue.value(), 0, 0, 0, 0, null, null, null);
     }
     if (value instanceof LuauNumber numberValue) {
-      return new NativeValue(NUMBER, false, numberValue.value(), null, null, null);
+      return new NativeValue(NUMBER, false, numberValue.value(), 0, 0, 0, null, null, null);
+    }
+    if (value instanceof LuauVector vectorValue) {
+      budget.addVectorBytes();
+      return new NativeValue(
+          VECTOR, false, 0, vectorValue.x(), vectorValue.y(), vectorValue.z(), null, null, null);
     }
     if (value instanceof LuauString stringValue) {
       byte[] bytes = stringValue.value().getBytes(StandardCharsets.UTF_8);
       budget.addStringBytes(bytes.length);
-      return new NativeValue(STRING, false, 0, bytes, null, null);
+      return new NativeValue(STRING, false, 0, 0, 0, 0, bytes, null, null);
     }
     if (value instanceof LuauBuffer bufferValue) {
       byte[] bytes = bufferValue.value();
       budget.addBufferBytes(bytes.length);
-      return new NativeValue(BUFFER, false, 0, bytes, null, null);
+      return new NativeValue(BUFFER, false, 0, 0, 0, 0, bytes, null, null);
     }
     if (value instanceof LuauArray arrayValue) {
       NativeValue[] elements =
           arrayValue.values().stream()
               .map(element -> toNativeValue(element, budget, depth + 1))
               .toArray(NativeValue[]::new);
-      return new NativeValue(ARRAY, false, 0, null, elements, null);
+      return new NativeValue(ARRAY, false, 0, 0, 0, 0, null, elements, null);
     }
     if (value instanceof LuauTable tableValue) {
       byte[][] keysUtf8 = new byte[tableValue.values().size()][];
@@ -159,7 +170,7 @@ public final class NativeValueCodec {
         elements[index] = toNativeValue(entry.getValue(), budget, depth + 1);
         ++index;
       }
-      return new NativeValue(TABLE, false, 0, null, elements, keysUtf8);
+      return new NativeValue(TABLE, false, 0, 0, 0, 0, null, elements, keysUtf8);
     }
     throw new IllegalArgumentException("Unsupported Luau value type: " + value.getClass());
   }
@@ -200,17 +211,25 @@ public final class NativeValueCodec {
       bufferBytes = addBytes("buffer", bufferBytes, count, MAX_BUFFER_BYTES);
     }
 
+    void addVectorBytes() {
+      addTotalBytes(Float.BYTES * 3);
+    }
+
     private int addBytes(String kind, int current, int count, int maximum) {
       if (count < 0 || current > maximum - count) {
         throw new IllegalArgumentException(
             "Luau value exceeds maximum " + kind + " byte count " + maximum);
       }
+      addTotalBytes(count);
+      return current + count;
+    }
+
+    private void addTotalBytes(int count) {
       if (totalBytes > MAX_TOTAL_BYTES - count) {
         throw new IllegalArgumentException(
             "Luau value exceeds maximum total byte count " + MAX_TOTAL_BYTES);
       }
       totalBytes += count;
-      return current + count;
     }
   }
 }

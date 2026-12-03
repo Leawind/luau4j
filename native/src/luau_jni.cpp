@@ -41,6 +41,11 @@ constexpr int VALUE_STRING = 3;
 constexpr int VALUE_BUFFER = 4;
 constexpr int VALUE_ARRAY = 5;
 constexpr int VALUE_TABLE = 6;
+constexpr int VALUE_VECTOR = 7;
+
+constexpr size_t VALUE_VECTOR_BYTES = 3 * sizeof(LUA_VECTOR_TYPE);
+
+static_assert(LUA_VECTOR_SIZE == 3 && LUA_VECTOR_DOUBLE == 0, "The JNI value codec assumes three single-precision vector components");
 
 constexpr size_t VALUE_MAX_DEPTH = 32;
 constexpr size_t VALUE_MAX_NODES = 10'000;
@@ -385,6 +390,9 @@ struct JniSymbols
     jmethodID nativeValueKind = nullptr;
     jmethodID nativeValueBoolean = nullptr;
     jmethodID nativeValueNumber = nullptr;
+    jmethodID nativeValueX = nullptr;
+    jmethodID nativeValueY = nullptr;
+    jmethodID nativeValueZ = nullptr;
     jmethodID nativeValueBytes = nullptr;
     jmethodID nativeValueElements = nullptr;
     jmethodID nativeValueKeys = nullptr;
@@ -481,12 +489,15 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     const JniMethod nativeValueMethods[] = {
         {
             "<init>",
-            "(IZD[B[Lio/github/leawind/luau/internal/jni/NativeValue;[[B)V",
+            "(IZDFFF[B[Lio/github/leawind/luau/internal/jni/NativeValue;[[B)V",
             &symbols.nativeValueConstructor,
         },
         {"kind", "()I", &symbols.nativeValueKind},
         {"booleanValue", "()Z", &symbols.nativeValueBoolean},
         {"numberValue", "()D", &symbols.nativeValueNumber},
+        {"x", "()F", &symbols.nativeValueX},
+        {"y", "()F", &symbols.nativeValueY},
+        {"z", "()F", &symbols.nativeValueZ},
         {"bytes", "()[B", &symbols.nativeValueBytes},
         {
             "elements",
@@ -1144,6 +1155,9 @@ jobject newNativeValue(
     int kind,
     bool booleanValue = false,
     double numberValue = 0.0,
+    jfloat x = 0.0f,
+    jfloat y = 0.0f,
+    jfloat z = 0.0f,
     std::optional<std::string_view> bytes = std::nullopt,
     jobjectArray elements = nullptr,
     jobjectArray keysUtf8 = nullptr
@@ -1167,6 +1181,9 @@ jobject newNativeValue(
         static_cast<jint>(kind),
         static_cast<jboolean>(booleanValue),
         static_cast<jdouble>(numberValue),
+        static_cast<jfloat>(x),
+        static_cast<jfloat>(y),
+        static_cast<jfloat>(z),
         byteValue,
         elements,
         keysUtf8
@@ -1205,6 +1222,11 @@ struct ValueCodecContext
         return addBytes("buffer", bufferBytes, count, VALUE_MAX_BUFFER_BYTES);
     }
 
+    bool addVectorBytes()
+    {
+        return addTotalBytes(VALUE_VECTOR_BYTES);
+    }
+
     bool fail(std::string message, bool isLimit = false)
     {
         if (error.empty())
@@ -1220,9 +1242,16 @@ private:
     {
         if (count > maximum - std::min(current, maximum))
             return fail("Luau value exceeds maximum " + std::string(kind) + " byte count " + std::to_string(maximum), true);
+        if (!addTotalBytes(count))
+            return false;
+        current += count;
+        return true;
+    }
+
+    bool addTotalBytes(size_t count)
+    {
         if (count > VALUE_MAX_TOTAL_BYTES - std::min(totalBytes, VALUE_MAX_TOTAL_BYTES))
             return fail("Luau value exceeds maximum total byte count " + std::to_string(VALUE_MAX_TOTAL_BYTES), true);
-        current += count;
         totalBytes += count;
         return true;
     }
@@ -1348,7 +1377,7 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
                 return nullptr;
             }
         }
-        jobject result = newNativeValue(env, VALUE_ARRAY, false, 0.0, std::nullopt, elements);
+        jobject result = newNativeValue(env, VALUE_ARRAY, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elements);
         env->DeleteLocalRef(elements);
         return result;
     }
@@ -1411,7 +1440,7 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
         lua_pop(state, 1);
     }
 
-    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, std::nullopt, elements, keysUtf8);
+    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elements, keysUtf8);
     env->DeleteLocalRef(keysUtf8);
     env->DeleteLocalRef(elements);
     return result;
@@ -1442,7 +1471,7 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
         }
         if (!context.addStringBytes(length))
             return nullptr;
-        return newNativeValue(env, VALUE_STRING, false, 0.0, stringValue);
+        return newNativeValue(env, VALUE_STRING, false, 0.0, 0.0f, 0.0f, 0.0f, stringValue);
     }
     case LUA_TBUFFER:
     {
@@ -1450,7 +1479,24 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
         const auto* value = static_cast<const char*>(lua_tobuffer(state, index, &length));
         if (!context.addBufferBytes(length))
             return nullptr;
-        return newNativeValue(env, VALUE_BUFFER, false, 0.0, std::string_view(value == nullptr ? "" : value, length));
+        return newNativeValue(env, VALUE_BUFFER, false, 0.0, 0.0f, 0.0f, 0.0f, std::string_view(value == nullptr ? "" : value, length));
+    }
+    case LUA_TVECTOR:
+    {
+        const LUA_VECTOR_TYPE* components = lua_tovector(state, index);
+        if (components == nullptr)
+        {
+            context.fail("Luau vector components are unavailable");
+            return nullptr;
+        }
+        if (!std::isfinite(components[0]) || !std::isfinite(components[1]) || !std::isfinite(components[2]))
+        {
+            context.fail("Luau vectors with non-finite components cannot cross the value boundary");
+            return nullptr;
+        }
+        if (!context.addVectorBytes())
+            return nullptr;
+        return newNativeValue(env, VALUE_VECTOR, false, 0.0, components[0], components[1], components[2]);
     }
     case LUA_TTABLE:
         return convertTable(env, state, index, context, depth);
@@ -1470,6 +1516,9 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     const jmethodID kindMethod = symbols->nativeValueKind;
     const jmethodID booleanMethod = symbols->nativeValueBoolean;
     const jmethodID numberMethod = symbols->nativeValueNumber;
+    const jmethodID xMethod = symbols->nativeValueX;
+    const jmethodID yMethod = symbols->nativeValueY;
+    const jmethodID zMethod = symbols->nativeValueZ;
     const jmethodID bytesMethod = symbols->nativeValueBytes;
     const jmethodID elementsMethod = symbols->nativeValueElements;
     const jmethodID keysMethod = symbols->nativeValueKeys;
@@ -1488,6 +1537,18 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     case VALUE_NUMBER:
         lua_pushnumber(state, env->CallDoubleMethod(value, numberMethod));
         return !env->ExceptionCheck();
+    case VALUE_VECTOR:
+    {
+        const jfloat x = env->CallFloatMethod(value, xMethod);
+        const jfloat y = env->CallFloatMethod(value, yMethod);
+        const jfloat z = env->CallFloatMethod(value, zMethod);
+        if (env->ExceptionCheck())
+            return false;
+        if (!context.addVectorBytes())
+            return false;
+        lua_pushvector(state, x, y, z);
+        return true;
+    }
     case VALUE_STRING:
     case VALUE_BUFFER:
     {

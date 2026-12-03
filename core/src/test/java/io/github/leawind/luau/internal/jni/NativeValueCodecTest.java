@@ -46,7 +46,8 @@ class NativeValueCodecTest {
 
   @Test
   void rejectsMalformedUtf8FromTheNativeBoundary() {
-    NativeValue malformed = new NativeValue(3, false, 0, new byte[] {(byte) 0xff}, null, null);
+    NativeValue malformed =
+        new NativeValue(3, false, 0, 0, 0, 0, new byte[] {(byte) 0xff}, null, null);
 
     assertThrows(
         IllegalArgumentException.class,

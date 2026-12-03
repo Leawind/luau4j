@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Three-dimensional vectors cross the Java/Luau boundary as `LuauVector`, and scripts can use Luau's native vector arithmetic and equality on them.
+
 ## 0.2.0
 
 Breaking changes:
