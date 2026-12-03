@@ -56,10 +56,6 @@ constexpr size_t VALUE_MAX_BUFFER_BYTES = 1024 * 1024;
 constexpr size_t VALUE_MAX_TOTAL_BYTES = 1024 * 1024;
 constexpr size_t ERROR_MAX_BYTES = 64 * 1024;
 
-// Mirrors NativeHostRegistry: instance globals are addressed as a module of their own so a global
-// host table's functions never collide with a host module or a shared metatable.
-constexpr const char* HOST_GLOBAL_MODULE_NAME = "<global>";
-
 constexpr int EXECUTION_COMPLETED = 0;
 constexpr int EXECUTION_RUNTIME_FAILED = 1;
 constexpr int EXECUTION_RUNTIME_LIMIT = 2;
@@ -210,40 +206,23 @@ void debuggerBreak(lua_State* state, lua_Debug* debug);
 void debuggerStep(lua_State* state, lua_Debug* debug);
 void debuggerInterrupt(lua_State* state, lua_Debug* debug);
 bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::string_view moduleName);
-bool pushHostValue(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject value,
-    std::string_view moduleName,
-    std::string_view path,
-    std::string& error
-);
-bool pushHostTable(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject table,
-    std::string_view moduleName,
-    std::string_view path,
-    std::string& error
-);
-bool pushSharedMetatable(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject metatable,
-    std::string_view moduleName,
-    std::string& error
-);
+bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error);
+bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject table, std::string& error);
+bool pushHostFunction(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject function);
+bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject metatable, std::string& error);
 int invokeHostFunction(lua_State* state);
-std::string encodePathSegment(std::string_view segment);
 void reportAndClearJavaException(JNIEnv* env);
 
 struct MetatableEntry
 {
     jobject table = nullptr;
     int reference = LUA_REFNIL;
+};
+
+/** The Java function a host closure calls. The closure carries the handle as its only upvalue. */
+struct HostFunctionHandle
+{
+    jobject function = nullptr;
 };
 
 struct NativeScriptInstance
@@ -276,6 +255,7 @@ struct NativeScriptInstance
     std::vector<lua_State*> pausedThreads;
     int exportsRef = -1;
     std::unordered_map<jint, MetatableEntry> metatableRefs;
+    std::vector<std::unique_ptr<HostFunctionHandle>> hostFunctions;
     std::string creationError;
 
     NativeScriptInstance(
@@ -378,6 +358,11 @@ struct NativeScriptInstance
             if (entry.second.table != nullptr)
                 env->DeleteGlobalRef(entry.second.table);
         }
+        for (auto& handle : hostFunctions)
+        {
+            if (handle->function != nullptr)
+                env->DeleteGlobalRef(handle->function);
+        }
         if (hostRegistry != nullptr)
             env->DeleteGlobalRef(hostRegistry);
     }
@@ -456,6 +441,7 @@ struct JniSymbols
     jmethodID nativeValueElements = nullptr;
     jmethodID nativeValueKeys = nullptr;
     jmethodID nativeValueMetatable = nullptr;
+    jmethodID nativeValueFunction = nullptr;
 
     jclass byteArray = nullptr;
     jclass string = nullptr;
@@ -642,6 +628,11 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "()Lio/github/leawind/luau/v1/api/value/LuauTable;",
             &symbols.nativeValueMetatable,
         },
+        {
+            "function",
+            "()Lio/github/leawind/luau/v1/api/host/HostFunction;",
+            &symbols.nativeValueFunction,
+        },
     };
     if (!resolveMethods(env, symbols.nativeValue, nativeValueMethods))
         return false;
@@ -725,7 +716,8 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         },
         {
             "invoke",
-            "([B[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "(Lio/github/leawind/luau/v1/api/host/HostFunction;"
+            "[Lio/github/leawind/luau/internal/jni/NativeValue;"
             "Lio/github/leawind/luau/v1/api/host/HostCallContext;)"
             "Lio/github/leawind/luau/internal/jni/NativeHostCallResult;",
             &symbols.hostRegistryInvoke,
@@ -1802,13 +1794,18 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     }
 }
 
-// Pushes the closure that a host function travels as. The registry resolves the path back to the
-// Java function when the script calls it, so the same function object gives one closure per path.
-void pushHostFunction(lua_State* state, std::string_view moduleName, std::string_view path)
+// Pushes the closure that a host function travels as. The closure carries the handle of the Java
+// function, so a call reaches it directly and the value needs no registry path.
+bool pushHostFunction(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject function)
 {
-    lua_pushlstring(state, moduleName.data(), moduleName.size());
-    lua_pushlstring(state, path.data(), path.size());
-    lua_pushcclosurek(state, invokeHostFunction, "host", 2, nullptr);
+    auto handle = std::make_unique<HostFunctionHandle>();
+    handle->function = env->NewGlobalRef(function);
+    if (handle->function == nullptr)
+        return false;
+    instance->hostFunctions.push_back(std::move(handle));
+    lua_pushlightuserdata(state, instance->hostFunctions.back().get());
+    lua_pushcclosurek(state, invokeHostFunction, "host", 1, nullptr);
+    return true;
 }
 
 bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecContext& context, size_t depth)
@@ -1884,16 +1881,14 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     }
     case VALUE_FUNCTION:
     {
-        auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value, bytesMethod));
-        if (env->ExceptionCheck() || bytes == nullptr)
+        auto function = static_cast<jobject>(env->CallObjectMethod(value, symbols->nativeValueFunction));
+        if (env->ExceptionCheck() || function == nullptr)
             return false;
-        const std::string path = getUtf8Bytes(env, bytes);
-        env->DeleteLocalRef(bytes);
-        if (env->ExceptionCheck())
-            return false;
-        if (path.empty())
-            return context.fail("Host function reference is empty");
-        pushHostFunction(state, {}, path);
+        auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+        const bool pushed = instance != nullptr && pushHostFunction(state, instance, env, function);
+        env->DeleteLocalRef(function);
+        if (!pushed)
+            return context.fail("Host function reference could not be pushed");
         return true;
     }
     case VALUE_ARRAY:
@@ -2005,7 +2000,7 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
         if (metatable != nullptr)
         {
             std::string error;
-            const bool pushed = pushSharedMetatable(state, tableInstance, env, metatable, {}, error);
+            const bool pushed = pushSharedMetatable(state, tableInstance, env, metatable, error);
             env->DeleteLocalRef(metatable);
             if (!pushed)
                 return context.fail(error.empty() ? "Host table metatable could not be pushed" : error);
@@ -2069,21 +2064,17 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
             return false;
         }
 
-        // A host table reaches the VM through the registry, so its function members become shared
-        // closures and its metatable is shared with every other table that carries it. A bare host
-        // function becomes one closure of its own. Data values take the direct path.
-        const std::string root = encodePathSegment(name);
+        // A host table carries its function members as closures and shares its metatable with every
+        // other table that carries it. A bare host function becomes one closure of its own. Data
+        // values take the direct path.
         std::string error;
         bool pushed = false;
         if (env->IsInstanceOf(value, symbols->hostFunction))
-        {
-            pushHostFunction(globalState.get(), HOST_GLOBAL_MODULE_NAME, root);
-            pushed = true;
-        }
+            pushed = pushHostFunction(globalState.get(), this, env, value);
         else if (env->IsInstanceOf(value, symbols->luauTable))
-            pushed = pushHostTable(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
+            pushed = pushHostTable(globalState.get(), this, env, value, error);
         else
-            pushed = pushHostValue(globalState.get(), this, env, value, HOST_GLOBAL_MODULE_NAME, root, error);
+            pushed = pushHostValue(globalState.get(), this, env, value, error);
         env->DeleteLocalRef(value);
         if (!pushed)
         {
@@ -2155,44 +2146,11 @@ bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::strin
         return false;
 
     std::string error;
-    const bool pushed = pushHostTable(state, instance, env, exports, moduleName, "", error);
+    const bool pushed = pushHostTable(state, instance, env, exports, error);
     env->DeleteLocalRef(exports);
     if (!pushed)
         luaL_error(state, "%s", error.empty() ? "Host module table could not be pushed" : error.c_str());
     return true;
-}
-
-std::string encodePathSegment(std::string_view segment)
-{
-    static const char* const digits = "0123456789ABCDEF";
-    std::string encoded;
-    encoded.reserve(segment.size());
-    for (char character : segment)
-    {
-        const unsigned char value = static_cast<unsigned char>(character);
-        if (value == '%' || value == '.' || value == '@' || value == '$')
-        {
-            encoded.push_back('%');
-            encoded.push_back(digits[value >> 4]);
-            encoded.push_back(digits[value & 0xF]);
-        }
-        else
-        {
-            encoded.push_back(character);
-        }
-    }
-    return encoded;
-}
-
-std::string memberPath(std::string_view parent, std::string_view key)
-{
-    const std::string segment = encodePathSegment(key);
-    if (parent.empty())
-        return segment;
-    std::string result(parent);
-    result.push_back('.');
-    result += segment;
-    return result;
 }
 
 jint identityHashCode(JNIEnv* env, jobject value)
@@ -2222,26 +2180,7 @@ std::string getJavaUtf8Bytes(JNIEnv* env, jstring value)
     return result;
 }
 
-std::string arrayElementPath(std::string_view parent, size_t index)
-{
-    const std::string segment = "@[" + std::to_string(index) + "]";
-    if (parent.empty())
-        return segment;
-    std::string result(parent);
-    result.push_back('.');
-    result += segment;
-    return result;
-}
-
-bool pushHostValue(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject value,
-    std::string_view moduleName,
-    std::string_view path,
-    std::string& error
-)
+bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error)
 {
     const JniSymbols* symbols = jniSymbols(env);
     if (symbols == nullptr)
@@ -2371,8 +2310,7 @@ bool pushHostValue(
                 error = "Host array element is unavailable";
                 return false;
             }
-            const std::string elementPath = arrayElementPath(path, elementCount + 1);
-            const bool pushed = pushHostValue(state, instance, env, element, moduleName, elementPath, error);
+            const bool pushed = pushHostValue(state, instance, env, element, error);
             env->DeleteLocalRef(element);
             if (!pushed)
             {
@@ -2387,21 +2325,13 @@ bool pushHostValue(
         return true;
     }
     if (env->IsInstanceOf(value, symbols->luauTable))
-        return pushHostTable(state, instance, env, value, moduleName, path, error);
+        return pushHostTable(state, instance, env, value, error);
 
     error = "Unsupported host value type";
     return false;
 }
 
-bool pushHostTable(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject table,
-    std::string_view moduleName,
-    std::string_view path,
-    std::string& error
-)
+bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject table, std::string& error)
 {
     const JniSymbols* symbols = jniSymbols(env);
     if (symbols == nullptr)
@@ -2494,22 +2424,27 @@ bool pushHostTable(
             return false;
         }
 
-        const std::string childPath = memberPath(path, keyBytes);
         lua_pushlstring(state, keyBytes.data(), keyBytes.size());
         if (env->IsInstanceOf(member, symbols->hostFunction))
         {
-            pushHostFunction(state, moduleName, childPath);
+            if (!pushHostFunction(state, instance, env, member))
+            {
+                env->DeleteLocalRef(member);
+                env->DeleteLocalRef(iterator);
+                error = "Host function member could not be pushed";
+                return false;
+            }
         }
         else if (env->IsInstanceOf(member, symbols->luauTable))
         {
-            if (!pushHostTable(state, instance, env, member, moduleName, childPath, error))
+            if (!pushHostTable(state, instance, env, member, error))
             {
                 env->DeleteLocalRef(member);
                 env->DeleteLocalRef(iterator);
                 return false;
             }
         }
-        else if (!pushHostValue(state, instance, env, member, moduleName, childPath, error))
+        else if (!pushHostValue(state, instance, env, member, error))
         {
             env->DeleteLocalRef(member);
             env->DeleteLocalRef(iterator);
@@ -2545,7 +2480,7 @@ bool pushHostTable(
             error = "Host table metatable is unavailable";
             return false;
         }
-        const bool pushed = pushSharedMetatable(state, instance, env, metatable, moduleName, error);
+        const bool pushed = pushSharedMetatable(state, instance, env, metatable, error);
         env->DeleteLocalRef(metatable);
         if (!pushed)
             return false;
@@ -2560,14 +2495,7 @@ bool pushHostTable(
     return true;
 }
 
-bool pushSharedMetatable(
-    lua_State* state,
-    NativeScriptInstance* instance,
-    JNIEnv* env,
-    jobject metatable,
-    std::string_view moduleName,
-    std::string& error
-)
+bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject metatable, std::string& error)
 {
     const jint identity = identityHashCode(env, metatable);
     const auto cached = instance->metatableRefs.find(identity);
@@ -2577,8 +2505,7 @@ bool pushSharedMetatable(
         return true;
     }
 
-    const std::string path = "@mt$" + std::to_string(identity);
-    if (!pushHostTable(state, instance, env, metatable, moduleName, path, error))
+    if (!pushHostTable(state, instance, env, metatable, error))
         return false;
 
     const int reference = lua_ref(state, -1);
@@ -2613,12 +2540,9 @@ int invokeHostFunction(lua_State* state)
         luaL_error(state, "%s", "Luau execution exceeded its host-call budget");
     }
 
-    size_t moduleNameLength = 0;
-    size_t memberPathLength = 0;
-    const char* moduleName = lua_tolstring(state, lua_upvalueindex(1), &moduleNameLength);
-    const char* memberPath = lua_tolstring(state, lua_upvalueindex(2), &memberPathLength);
-    const std::string_view moduleNameView(moduleName == nullptr ? "" : moduleName, moduleNameLength);
-    const std::string_view memberPathView(memberPath == nullptr ? "" : memberPath, memberPathLength);
+    const auto* handle = static_cast<const HostFunctionHandle*>(lua_tolightuserdata(state, lua_upvalueindex(1)));
+    if (handle == nullptr || handle->function == nullptr)
+        luaL_error(state, "%s", "Luau host function handle is unavailable");
 
     ValueCodecContext argumentContext;
     argumentContext.hostArguments = true;
@@ -2636,16 +2560,9 @@ int invokeHostFunction(lua_State* state)
 
     const JniSymbols* symbols = jniSymbols(env);
     jmethodID invokeMethod = symbols == nullptr ? nullptr : symbols->hostRegistryInvoke;
-    jbyteArray moduleNameBytes = invokeMethod == nullptr ? nullptr : newByteArray(env, moduleNameView);
-    jbyteArray memberPathBytes = moduleNameBytes == nullptr ? nullptr : newByteArray(env, memberPathView);
-    jobject callResult =
-        memberPathBytes == nullptr
-            ? nullptr
-            : env->CallObjectMethod(instance->hostRegistry, invokeMethod, moduleNameBytes, memberPathBytes, arguments, instance->currentHostContext);
-    if (memberPathBytes != nullptr)
-        env->DeleteLocalRef(memberPathBytes);
-    if (moduleNameBytes != nullptr)
-        env->DeleteLocalRef(moduleNameBytes);
+    jobject callResult = invokeMethod == nullptr
+                             ? nullptr
+                             : env->CallObjectMethod(instance->hostRegistry, invokeMethod, handle->function, arguments, instance->currentHostContext);
     env->DeleteLocalRef(arguments);
     if (env->ExceptionCheck() || callResult == nullptr)
     {

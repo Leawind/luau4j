@@ -354,6 +354,51 @@ class HostModulesTest {
         });
   }
 
+  @Test
+  void modulesBeyondTheExportFunctionLimitAreRejected() {
+    assertTrue(
+        exportsBeyondTheFunctionLimitReachInstanceCreation(257),
+        "a module above the function limit is rejected when an instance is created");
+  }
+
+  @Test
+  void modulesAtTheExportFunctionLimitAreAccepted() {
+    assertFalse(
+        exportsBeyondTheFunctionLimitReachInstanceCreation(256),
+        "a module at the function limit is accepted");
+  }
+
+  private static boolean exportsBeyondTheFunctionLimitReachInstanceCreation(int functionCount) {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of("main", "return { ping = function(): number return 0 end }"),
+            List.of(
+                new HostModule(
+                    "test/limit@1",
+                    "1",
+                    "return (nil :: any) :: {}",
+                    () -> exportsWithFunctions(functionCount))));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
+      try (ScriptInstance instance = chunk.createInstance()) {
+        assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      }
+      return false;
+    } catch (IllegalArgumentException rejected) {
+      return true;
+    }
+  }
+
+  private static LuauTable exportsWithFunctions(int count) {
+    LuauTable.Builder builder = LuauTable.builder();
+    for (int index = 0; index < count; ++index) {
+      builder.field("member" + index, (HostFunction) (context, arguments) -> List.of());
+    }
+    return builder.build();
+  }
+
   private static ExecutionResult.Completed completed(ExecutionResult result) {
     return assertInstanceOf(ExecutionResult.Completed.class, result);
   }

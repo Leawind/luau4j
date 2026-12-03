@@ -1,5 +1,6 @@
 package io.github.leawind.luau.internal.jni;
 
+import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 
 public record NativeValue(
@@ -12,7 +13,8 @@ public record NativeValue(
     byte[] bytes,
     NativeValue[] elements,
     byte[][] keysUtf8,
-    LuauTable metatable) {
+    LuauTable metatable,
+    HostFunction function) {
   public NativeValue {
     bytes = bytes == null ? null : bytes.clone();
     elements = elements == null ? null : elements.clone();
@@ -20,11 +22,14 @@ public record NativeValue(
     if (metatable != null && kind != NativeValueCodec.TABLE_KIND) {
       throw new IllegalArgumentException("Only tables carry a metatable");
     }
+    if (function != null && kind != NativeValueCodec.FUNCTION_KIND) {
+      throw new IllegalArgumentException("Only host function references carry a function");
+    }
   }
 
   /**
-   * The constructor the native decoder calls: a value decoded from the script never has a
-   * metatable.
+   * The constructor the native decoder calls: a value decoded from the script never has a metatable
+   * or a function reference.
    */
   public NativeValue(
       int kind,
@@ -36,7 +41,7 @@ public record NativeValue(
       byte[] bytes,
       NativeValue[] elements,
       byte[][] keysUtf8) {
-    this(kind, booleanValue, numberValue, x, y, z, bytes, elements, keysUtf8, null);
+    this(kind, booleanValue, numberValue, x, y, z, bytes, elements, keysUtf8, null, null);
   }
 
   @Override
