@@ -2,7 +2,6 @@ package io.github.leawind.luau.v1.api.value;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.v1.api.CompiledChunk;
@@ -15,13 +14,19 @@ import org.junit.jupiter.api.Test;
 
 class LuauVectorTest {
   @Test
-  void constructorRejectsNonFiniteComponents() {
-    assertThrows(IllegalArgumentException.class, () -> new LuauVector(Float.NaN, 0, 0));
-    assertThrows(IllegalArgumentException.class, () -> new LuauVector(0, Float.NaN, 0));
-    assertThrows(
-        IllegalArgumentException.class, () -> new LuauVector(0, 0, Float.POSITIVE_INFINITY));
-    assertThrows(
-        IllegalArgumentException.class, () -> new LuauVector(Float.NEGATIVE_INFINITY, 0, 0));
+  void nonFiniteComponentsRoundTripThroughScript() {
+    try (CompiledChunk chunk = compile("--!nocheck\nreturn { echo = function(v) return v end }");
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      var vector = new LuauVector(Float.NaN, Float.POSITIVE_INFINITY, -0.0f);
+      var echoed =
+          assertInstanceOf(
+              LuauVector.class,
+              completedValues(instance.invokeExport("echo", List.of(vector))).get(0));
+      assertEquals(vector, echoed);
+      assertEquals(Float.floatToRawIntBits(-0.0f), Float.floatToRawIntBits(echoed.z()));
+    }
   }
 
   @Test
@@ -142,19 +147,13 @@ class LuauVectorTest {
   }
 
   @Test
-  void scriptConstructedNonFiniteVectorCannotCrossTheBoundary() {
+  void scriptConstructedNonFiniteVectorCrossesTheBoundary() {
     try (CompiledChunk chunk =
-            compile(
-                "--!nocheck\nreturn { make = function() return vector.create(0/0, 0, 0) end }");
-        ScriptInstance instance = chunk.createInstance()) {
-      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+        compile("--!nocheck\nreturn vector.create(0/0, 0, 0), vector.create(1/0, 0, 0)")) {
+      var values = completedValues(chunk.execute());
 
-      var failure =
-          assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class, instance.invokeExport("make", List.of()));
-      assertEquals(
-          "Luau vectors with non-finite components cannot cross the value boundary",
-          failure.message());
+      assertTrue(Float.isNaN(assertInstanceOf(LuauVector.class, values.get(0)).x()));
+      assertEquals(Float.POSITIVE_INFINITY, assertInstanceOf(LuauVector.class, values.get(1)).x());
     }
   }
 
