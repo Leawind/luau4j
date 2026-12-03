@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.runtime.GcOperation;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
@@ -53,6 +54,7 @@ public final class ScriptInstance implements AutoCloseable {
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
   private final HostCallbacks hostCallbacks;
+  private final int libraryMask;
   private final byte[][] globalNamesUtf8;
   private final LuauMember[] globalValues;
   private final ScriptDebugger debugger;
@@ -75,7 +77,8 @@ public final class ScriptInstance implements AutoCloseable {
       List<HostModule> hostModules,
       long maxMemoryBytes,
       Map<String, LuauMember> globals,
-      HostCallbacks hostCallbacks) {
+      HostCallbacks hostCallbacks,
+      int libraryMask) {
     this.rootModuleNameUtf8 =
         Objects.requireNonNull(rootModuleNameUtf8, "rootModuleNameUtf8").clone();
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
@@ -86,6 +89,7 @@ public final class ScriptInstance implements AutoCloseable {
     // An explicit EMPTY means the same as installing nothing, which keeps the VM paths free of
     // boundary crossings.
     this.hostCallbacks = hostCallbacks == HostCallbacks.EMPTY ? null : hostCallbacks;
+    this.libraryMask = libraryMask;
     Objects.requireNonNull(globals, "globals");
     this.globalNamesUtf8 = new byte[globals.size()][];
     List<LuauMember> globalValueList = new ArrayList<>(globals.size());
@@ -108,7 +112,8 @@ public final class ScriptInstance implements AutoCloseable {
             this.globalNamesUtf8,
             this.globalValues,
             maxMemoryBytes,
-            this.hostCallbacks);
+            this.hostCallbacks,
+            libraryMask);
     this.debugger = new ScriptDebugger(this);
   }
 
@@ -445,6 +450,46 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
+   * Performs one garbage collection operation on the VM's heap.
+   *
+   * <p>This is the upstream {@code lua_gc} call: {@code data} and the return value keep their
+   * upstream meaning and are passed through unchanged. Collection may be stopped and restarted,
+   * stepped explicitly, queried for its heap size and tuned through the {@code G} and {@code S}
+   * parameters. Stopping collection does not relax the heap limit, so an invocation that keeps
+   * allocating still fails with {@link ExecutionResult.LimitExceeded.Kind#MEMORY}.
+   *
+   * @param operation the operation to perform
+   * @param data the operation argument, ignored by the operations that take none
+   * @return the upstream return value: a heap size, a previous setting, a flag or 0
+   * @throws IllegalStateException if the instance is closed or called from another thread
+   * @throws NullPointerException if {@code operation} is null
+   */
+  public synchronized int gc(GcOperation operation, int data) {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    Objects.requireNonNull(operation, "operation");
+    return NativeBindings.gc(nativeHandle, operation.nativeCode(), data);
+  }
+
+  /**
+   * Performs one garbage collection operation with an argument of 0.
+   *
+   * <p>Every operation except {@link GcOperation#STEP}, {@link GcOperation#SETGOAL}, {@link
+   * GcOperation#SETSTEPMUL} and {@link GcOperation#SETSTEPSIZE} ignores the argument, so this
+   * overload is the one to use for them.
+   *
+   * @param operation the operation to perform
+   * @return the upstream return value
+   * @throws IllegalStateException if the instance is closed or called from another thread
+   * @throws NullPointerException if {@code operation} is null
+   */
+  public synchronized int gc(GcOperation operation) {
+    return gc(operation, 0);
+  }
+
+  /**
    * Returns the debugger bound to this instance.
    *
    * <p>The debugger accepts calls only from the owner thread and only while the instance is idle,
@@ -489,7 +534,8 @@ public final class ScriptInstance implements AutoCloseable {
               globalNamesUtf8,
               globalValues,
               maxMemoryBytes,
-              hostCallbacks);
+              hostCallbacks,
+              libraryMask);
       // The handle is cleared first so that a host callback raised while the old VM is torn down
       // finds the instance closed instead of reaching a half-freed VM.
       long previous = nativeHandle;
