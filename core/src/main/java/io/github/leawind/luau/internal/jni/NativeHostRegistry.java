@@ -4,15 +4,12 @@ import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
-import io.github.leawind.luau.v1.api.value.LuauArray;
-import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +29,6 @@ public final class NativeHostRegistry {
   private static final int DECLARED_FAILURE = 1;
   private static final int INTERNAL_FAILURE = 2;
   private static final int VALUE_LIMIT = 3;
-  private static final int MAX_FUNCTIONS_PER_MODULE = 256;
 
   private final Map<String, LuauTable> moduleExports;
 
@@ -51,14 +47,6 @@ public final class NativeHostRegistry {
               "Host module factory returned null: " + module.name());
       if (moduleExports.putIfAbsent(module.name(), exports) != null) {
         throw new IllegalArgumentException("Duplicate host module: " + module.name());
-      }
-      if (countFunctions(exports) > MAX_FUNCTIONS_PER_MODULE) {
-        throw new IllegalArgumentException(
-            "Host module "
-                + module.name()
-                + " exceeds the "
-                + MAX_FUNCTIONS_PER_MODULE
-                + " function limit");
       }
     }
     return new NativeHostRegistry(moduleExports);
@@ -123,40 +111,6 @@ public final class NativeHostRegistry {
       LOGGER.log(System.Logger.Level.ERROR, "Host return boundary rejected a value", exception);
       return failure(VALUE_LIMIT, "Host value boundary limit exceeded", outputBytes);
     }
-  }
-
-  private static int countFunctions(LuauTable exports) {
-    return countTable(exports, new IdentityHashMap<>());
-  }
-
-  private static int countTable(LuauTable table, IdentityHashMap<LuauTable, Boolean> visited) {
-    int count = 0;
-    for (LuauMember member : table.values().values()) {
-      if (member instanceof HostFunction) {
-        ++count;
-      } else if (member instanceof LuauTable child) {
-        count += countTable(child, visited);
-      } else if (member instanceof LuauArray array) {
-        count += countArray(array, visited);
-      }
-    }
-    LuauTable metatable = table.metatable().orElse(null);
-    if (metatable != null && visited.put(metatable, Boolean.TRUE) == null) {
-      count += countTable(metatable, visited);
-    }
-    return count;
-  }
-
-  private static int countArray(LuauArray array, IdentityHashMap<LuauTable, Boolean> visited) {
-    int count = 0;
-    for (LuauValue element : array.values()) {
-      if (element instanceof LuauTable child) {
-        count += countTable(child, visited);
-      } else if (element instanceof LuauArray nested) {
-        count += countArray(nested, visited);
-      }
-    }
-    return count;
   }
 
   private static long addSaturated(long left, long right) {

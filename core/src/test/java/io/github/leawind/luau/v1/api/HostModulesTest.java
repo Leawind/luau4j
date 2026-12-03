@@ -355,46 +355,42 @@ class HostModulesTest {
   }
 
   @Test
-  void modulesBeyondTheExportFunctionLimitAreRejected() {
-    assertTrue(
-        exportsBeyondTheFunctionLimitReachInstanceCreation(257),
-        "a module above the function limit is rejected when an instance is created");
-  }
-
-  @Test
-  void modulesAtTheExportFunctionLimitAreAccepted() {
-    assertFalse(
-        exportsBeyondTheFunctionLimitReachInstanceCreation(256),
-        "a module at the function limit is accepted");
-  }
-
-  private static boolean exportsBeyondTheFunctionLimitReachInstanceCreation(int functionCount) {
+  void aModuleMayExportManyFunctions() {
     var compilation =
         LuauRuntime.compile(
             "main",
-            Map.of("main", "return { ping = function(): number return 0 end }"),
+            Map.of(
+                "main",
+                """
+                local module = require("test/many@1")
+                return { call = function(): number return module.member1023() end }
+                """),
             List.of(
                 new HostModule(
-                    "test/limit@1",
+                    "test/many@1",
                     "1",
-                    "return (nil :: any) :: {}",
-                    () -> exportsWithFunctions(functionCount))));
+                    """
+                    local module: any = nil
+                    return (nil :: any) :: { member1023: () -> number }
+                    """,
+                    () -> exportsWithFunctions(1024))));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
-    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
-      try (ScriptInstance instance = chunk.createInstance()) {
-        assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
-      }
-      return false;
-    } catch (IllegalArgumentException rejected) {
-      return true;
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(
+          List.of(new LuauNumber(1023)),
+          completed(instance.invokeExport("call", List.of())).values());
     }
   }
 
   private static LuauTable exportsWithFunctions(int count) {
     LuauTable.Builder builder = LuauTable.builder();
     for (int index = 0; index < count; ++index) {
-      builder.field("member" + index, (HostFunction) (context, arguments) -> List.of());
+      int result = index;
+      builder.field(
+          "member" + index, (HostFunction) (context, arguments) -> List.of(new LuauNumber(result)));
     }
     return builder.build();
   }
