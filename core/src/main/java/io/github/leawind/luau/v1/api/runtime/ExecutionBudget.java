@@ -2,6 +2,7 @@ package io.github.leawind.luau.v1.api.runtime;
 
 import java.time.Duration;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Wall-clock, safepoint, and host-boundary limits for one Luau invocation.
@@ -65,5 +66,33 @@ public record ExecutionBudget(
    */
   public long maxRuntimeNanos() {
     return maxRuntime.toNanos();
+  }
+
+  /**
+   * Returns the budget left after the given usage was consumed.
+   *
+   * <p>Runtime and interrupt checks are hard requirements: a budget cannot express zero of either,
+   * so this returns empty once either is used up, and the caller skips the invocation. Host calls
+   * and host output may be zero, and are clamped at zero rather than emptying the result.
+   *
+   * <p>Hosts that share one allowance across several invocations accumulate their {@link
+   * ExecutionMetrics} and pass the remainder to the next call.
+   *
+   * @param consumed the usage to subtract, typically accumulated with {@link ExecutionMetrics#plus}
+   * @return the remaining budget, or empty when runtime or interrupt checks are used up
+   * @throws NullPointerException if {@code consumed} is null
+   */
+  public Optional<ExecutionBudget> remainingAfter(ExecutionMetrics consumed) {
+    Objects.requireNonNull(consumed, "consumed");
+    if (consumed.runtime().compareTo(maxRuntime) >= 0
+        || consumed.interruptChecks() >= maxInterruptChecks) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new ExecutionBudget(
+            Duration.ofNanos(maxRuntimeNanos() - consumed.runtime().toNanos()),
+            maxInterruptChecks - consumed.interruptChecks(),
+            Math.max(0, maxHostCalls - consumed.hostCalls()),
+            Math.max(0, maxHostOutputBytes - consumed.hostOutputBytes())));
   }
 }
