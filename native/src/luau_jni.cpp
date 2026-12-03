@@ -1789,11 +1789,6 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
             context.fail("Luau vector components are unavailable");
             return nullptr;
         }
-        if (!std::isfinite(components[0]) || !std::isfinite(components[1]) || !std::isfinite(components[2]))
-        {
-            context.fail("Luau vectors with non-finite components cannot cross the value boundary");
-            return nullptr;
-        }
         if (!context.addVectorBytes())
             return nullptr;
         return newNativeValue(env, VALUE_VECTOR, false, 0.0, components[0], components[1], components[2]);
