@@ -3,7 +3,6 @@ package io.github.leawind.luau.v1.api;
 import io.github.leawind.luau.internal.jni.NativeBindings;
 import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
-import io.github.leawind.luau.internal.jni.NativeValue;
 import io.github.leawind.luau.internal.jni.NativeValueCodec;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
@@ -43,8 +42,9 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
   private final long maxMemoryBytes;
+  private final Map<String, LuauValue> globals;
   private final byte[][] globalNamesUtf8;
-  private final NativeValue[] globalValues;
+  private final LuauValue[] globalValues;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
   private NativeHostRegistry hostRegistry;
@@ -70,7 +70,7 @@ public final class ScriptInstance implements AutoCloseable {
     this.bytecodes = deepClone(bytecodes, "bytecodes");
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     this.maxMemoryBytes = maxMemoryBytes;
-    Objects.requireNonNull(globals, "globals");
+    this.globals = Objects.requireNonNull(globals, "globals");
     this.globalNamesUtf8 = new byte[globals.size()][];
     List<LuauValue> globalValueList = new ArrayList<>(globals.size());
     int globalIndex = 0;
@@ -79,9 +79,11 @@ public final class ScriptInstance implements AutoCloseable {
       globalValueList.add(entry.getValue());
       ++globalIndex;
     }
-    this.globalValues = NativeValueCodec.toNativeValues(globalValueList);
+    NativeValueCodec.requireWithinBoundary(globalValueList);
+    this.globalValues = globalValueList.toArray(LuauValue[]::new);
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
+    this.hostRegistry.registerGlobals(this.globals);
     this.nativeHandle =
         NativeBindings.createInstance(
             this.rootModuleNameUtf8,
@@ -498,6 +500,7 @@ public final class ScriptInstance implements AutoCloseable {
     writeLock.lock();
     try {
       NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
+      replacementRegistry.registerGlobals(globals);
       long replacement =
           NativeBindings.createInstance(
               rootModuleNameUtf8,

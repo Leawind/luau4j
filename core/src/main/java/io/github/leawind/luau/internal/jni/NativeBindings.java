@@ -2,6 +2,7 @@ package io.github.leawind.luau.internal.jni;
 
 import io.github.leawind.luau.internal.loader.NativeLibraryLoader;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
+import io.github.leawind.luau.v1.api.value.LuauValue;
 
 public final class NativeBindings {
   public static final int EXPECTED_ABI_VERSION = 1;
@@ -54,7 +55,7 @@ public final class NativeBindings {
       byte[][] bytecodes,
       NativeHostRegistry hostRegistry,
       byte[][] globalNamesUtf8,
-      NativeValue[] globalValues,
+      LuauValue[] globalValues,
       long maxMemoryBytes);
 
   public static native NativeExecutionResult executeInstance(
