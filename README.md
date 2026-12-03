@@ -16,7 +16,7 @@ It is also published as a Minecraft mod, for mods that would rather not bundle i
 
 ## Get Started
 
-A Java project takes the library from Maven Central:
+### Use in a java project
 
 ```kotlin
 repositories {
@@ -28,7 +28,7 @@ dependencies {
 }
 ```
 
-A Minecraft mod takes the same library as a mod from Modrinth, so that it is loaded in the development environment and the player does not have to install it by hand:
+### Use in a Minecraft mod
 
 ```kotlin
 repositories {
@@ -41,10 +41,11 @@ dependencies {
 ```
 
 `<version>` is a [release](https://github.com/Leawind/luau/releases) number.
-The jar carries the native library for Windows x86_64, Linux x86_64 and aarch64, and macOS x86_64 and aarch64.
-musl Linux, Windows ARM64 and Android are not supported.
+The jar carries the native library for:
 
-Players who only want a mod that needs luau drop the file from Modrinth into the `mods` folder.
+- Windows x86_64
+- Linux x86_64 / aarch64
+- macOS x86_64 / aarch64
 
 ## Example
 
@@ -76,4 +77,4 @@ Every type and member is documented in the javadoc that ships with the release.
 ## Third-party notices
 
 This project embeds and distributes the [Luau](https://github.com/luau-lang/luau) implementation under the MIT License, which is based on the Lua 5.x implementation, also under the MIT License.
-See [`native/luau/LICENSE.txt`](native/luau/LICENSE.txt) and [`native/luau/lua_LICENSE.txt`](native/luau/lua_LICENSE.txt).
+See [`native/luau/LICENSE.txt`](https://github.com/luau-lang/luau/blob/master/LICENSE.txt) and [`native/luau/lua_LICENSE.txt`](https://github.com/luau-lang/luau/blob/master/lua_LICENSE.txt).
