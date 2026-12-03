@@ -1,91 +1,103 @@
 package io.github.leawind.luau.internal.jni;
 
-import io.github.leawind.luau.internal.validation.ModuleNames;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
+import io.github.leawind.luau.v1.api.value.LuauArray;
+import io.github.leawind.luau.v1.api.value.LuauMember;
+import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** Per-instance Java callback registry used only by JNI. */
+/**
+ * Per-instance Java callback registry used only by JNI.
+ *
+ * <p>The registry addresses a host function by the path it has in the export table: member names
+ * joined by {@code .}, with {@code %}, {@code .}, {@code @} and {@code $} percent-encoded inside a
+ * name. A table metatable is addressed from a root of its own, {@code @mt$<identity hash>}, so one
+ * metatable is reachable from every table that shares it.
+ */
 public final class NativeHostRegistry {
   private static final System.Logger LOGGER = System.getLogger(NativeHostRegistry.class.getName());
   private static final int COMPLETED = 0;
   private static final int DECLARED_FAILURE = 1;
   private static final int INTERNAL_FAILURE = 2;
   private static final int VALUE_LIMIT = 3;
-  private static final int MAX_EXPORTS_PER_MODULE = 256;
+  private static final int MAX_FUNCTIONS_PER_MODULE = 256;
+  private static final String METATABLE_ROOT = "@mt$";
 
-  private final Map<String, Map<String, HostFunction>> modules;
+  private final Map<String, LuauTable> moduleExports;
+  private final Registrar registrar;
 
-  private NativeHostRegistry(Map<String, Map<String, HostFunction>> modules) {
-    this.modules = Map.copyOf(modules);
+  private NativeHostRegistry(Map<String, LuauTable> moduleExports, Registrar registrar) {
+    this.moduleExports = Map.copyOf(moduleExports);
+    this.registrar = registrar;
   }
 
   public static NativeHostRegistry create(List<HostModule> hostModules) {
     Objects.requireNonNull(hostModules, "hostModules");
-    Map<String, Map<String, HostFunction>> modules = new LinkedHashMap<>();
+    Registrar registrar = new Registrar();
+    Map<String, LuauTable> moduleExports = new LinkedHashMap<>();
     for (HostModule module : hostModules) {
       Objects.requireNonNull(module, "hostModule");
-      Map<String, HostFunction> created =
+      LuauTable exports =
           Objects.requireNonNull(
               module.factory().createExports(),
               "Host module factory returned null: " + module.name());
-      if (created.size() > MAX_EXPORTS_PER_MODULE) {
+      if (moduleExports.putIfAbsent(module.name(), exports) != null) {
+        throw new IllegalArgumentException("Duplicate host module: " + module.name());
+      }
+      if (registrar.registerModule(module.name(), exports) > MAX_FUNCTIONS_PER_MODULE) {
         throw new IllegalArgumentException(
             "Host module "
                 + module.name()
                 + " exceeds the "
-                + MAX_EXPORTS_PER_MODULE
-                + " export limit");
-      }
-      Map<String, HostFunction> exports = new LinkedHashMap<>();
-      for (Map.Entry<String, HostFunction> entry : created.entrySet()) {
-        String name = requireValidExportName(entry.getKey());
-        HostFunction function = Objects.requireNonNull(entry.getValue(), "host function");
-        if (exports.putIfAbsent(name, function) != null) {
-          throw new IllegalArgumentException("Duplicate host export: " + name);
-        }
-      }
-      if (modules.putIfAbsent(module.name(), Map.copyOf(exports)) != null) {
-        throw new IllegalArgumentException("Duplicate host module: " + module.name());
+                + MAX_FUNCTIONS_PER_MODULE
+                + " function limit");
       }
     }
-    return new NativeHostRegistry(modules);
+    return new NativeHostRegistry(moduleExports, registrar);
   }
 
   /** Called by JNI. Returns null when the module is not registered. */
-  public byte[][] exports(byte[] moduleNameUtf8) {
-    Map<String, HostFunction> exports = modules.get(decodeUtf8(moduleNameUtf8, "module name"));
-    if (exports == null) {
-      return null;
-    }
-    return exports.keySet().stream()
-        .map(name -> name.getBytes(StandardCharsets.UTF_8))
-        .toArray(byte[][]::new);
+  public LuauTable exports(byte[] moduleNameUtf8) {
+    return moduleExports.get(decodeUtf8(moduleNameUtf8, "module name"));
+  }
+
+  /**
+   * Registers the metatables of values that are about to enter a VM.
+   *
+   * <p>Native code pushes the metatable of each table from the same path roots the export trees
+   * use, so its functions have to be known before they are pushed.
+   *
+   * @param values the values handed to the sandbox
+   */
+  public void registerValues(List<LuauValue> values) {
+    registrar.registerValues(Objects.requireNonNull(values, "values"));
   }
 
   /** Called by JNI. All Java failures are converted before returning to native code. */
   public NativeHostCallResult invoke(
       byte[] moduleNameUtf8,
-      byte[] exportNameUtf8,
+      byte[] memberPathUtf8,
       NativeValue[] arguments,
       HostCallContext context) {
     Objects.requireNonNull(context, "host call context");
     String moduleName;
-    String exportName;
+    String memberPath;
     List<LuauValue> decoded;
     try {
       moduleName = decodeUtf8(moduleNameUtf8, "module name");
-      exportName = decodeUtf8(exportNameUtf8, "export name");
+      memberPath = decodeUtf8(memberPathUtf8, "host function path");
       decoded =
           NativeValueCodec.fromNativeValues(Objects.requireNonNull(arguments, "host arguments"));
     } catch (IllegalArgumentException exception) {
@@ -93,10 +105,9 @@ public final class NativeHostRegistry {
       return failure(VALUE_LIMIT, "Host value boundary limit exceeded", 0);
     }
 
-    Map<String, HostFunction> exports = modules.get(moduleName);
-    HostFunction function = exports == null ? null : exports.get(exportName);
+    HostFunction function = registrar.function(moduleName, memberPath);
     if (function == null) {
-      return failure(INTERNAL_FAILURE, "Host export is not registered", 0);
+      return failure(INTERNAL_FAILURE, "Host function is not registered", 0);
     }
 
     long outputBefore = context.outputBytes();
@@ -120,6 +131,7 @@ public final class NativeHostRegistry {
     long outputBytes = outputDelta(context, outputBefore);
     try {
       NativeValue[] nativeValues = NativeValueCodec.toNativeValues(returned);
+      registrar.registerValues(returned);
       long payloadBytes = NativeValueCodec.outputBytes(returned);
       outputBytes = addSaturated(outputBytes, payloadBytes);
       return new NativeHostCallResult(COMPLETED, nativeValues, null, outputBytes);
@@ -150,19 +162,6 @@ public final class NativeHostRegistry {
     }
   }
 
-  private static String requireValidExportName(String name) {
-    Objects.requireNonNull(name, "host export name");
-    ModuleNames.requireWellFormedUnicode(name, "host export name");
-    int length = name.getBytes(StandardCharsets.UTF_8).length;
-    if (name.isBlank() || length > ModuleNames.MAX_UTF8_BYTES || name.indexOf('\0') >= 0) {
-      throw new IllegalArgumentException(
-          "Host export name must be non-blank, at most "
-              + ModuleNames.MAX_UTF8_BYTES
-              + " UTF-8 bytes, and contain no NUL");
-    }
-    return name;
-  }
-
   private static String decodeUtf8(byte[] bytes, String name) {
     Objects.requireNonNull(bytes, name);
     try {
@@ -174,6 +173,108 @@ public final class NativeHostRegistry {
           .toString();
     } catch (CharacterCodingException exception) {
       throw new IllegalArgumentException(name + " contains invalid UTF-8", exception);
+    }
+  }
+
+  /** Walks host tables once and records every function under the path native code will use. */
+  private static final class Registrar {
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+
+    private final Map<String, HostFunction> sharedFunctions = new LinkedHashMap<>();
+    private final Map<String, Map<String, HostFunction>> moduleFunctions = new LinkedHashMap<>();
+    private final IdentityHashMap<LuauTable, Boolean> metatables = new IdentityHashMap<>();
+
+    int registerModule(String moduleName, LuauTable exports) {
+      Map<String, HostFunction> functions = new LinkedHashMap<>();
+      registerTable("", exports, functions);
+      moduleFunctions.put(moduleName, Map.copyOf(functions));
+      return functions.size();
+    }
+
+    void registerValues(List<LuauValue> values) {
+      for (LuauValue value : values) {
+        registerValue(value);
+      }
+    }
+
+    private void registerValue(LuauValue value) {
+      if (value instanceof LuauTable table) {
+        for (LuauMember member : table.values().values()) {
+          if (member instanceof LuauValue nested) {
+            registerValue(nested);
+          }
+        }
+        table.metatable().ifPresent(this::registerMetatable);
+      } else if (value instanceof LuauArray array) {
+        for (LuauValue element : array.values()) {
+          registerValue(element);
+        }
+      }
+    }
+
+    private void registerArray(String path, LuauArray array, Map<String, HostFunction> functions) {
+      List<LuauValue> elements = array.values();
+      for (int index = 0; index < elements.size(); ++index) {
+        LuauValue element = elements.get(index);
+        String elementPath = path + ".@[" + (index + 1) + "]";
+        if (element instanceof LuauTable table) {
+          registerTable(elementPath, table, functions);
+        } else if (element instanceof LuauArray nested) {
+          registerArray(elementPath, nested, functions);
+        }
+      }
+    }
+
+    HostFunction function(String moduleName, String memberPath) {
+      if (memberPath.startsWith(METATABLE_ROOT)) {
+        return sharedFunctions.get(memberPath);
+      }
+      Map<String, HostFunction> functions = moduleFunctions.get(moduleName);
+      return functions == null ? null : functions.get(memberPath);
+    }
+
+    private void registerTable(String path, LuauTable table, Map<String, HostFunction> functions) {
+      for (Map.Entry<String, LuauMember> entry : table.values().entrySet()) {
+        String memberPath = memberPath(path, entry.getKey());
+        LuauMember member = entry.getValue();
+        if (member instanceof HostFunction function) {
+          functions.put(memberPath, function);
+        } else if (member instanceof LuauTable child) {
+          registerTable(memberPath, child, functions);
+        } else if (member instanceof LuauArray array) {
+          registerArray(memberPath, array, functions);
+        } else if (!(member instanceof LuauValue)) {
+          throw new IllegalArgumentException(
+              "Unsupported host table member type: " + member.getClass().getName());
+        }
+      }
+      table.metatable().ifPresent(this::registerMetatable);
+    }
+
+    private void registerMetatable(LuauTable metatable) {
+      if (metatables.put(metatable, Boolean.TRUE) != null) {
+        return;
+      }
+      registerTable(
+          METATABLE_ROOT + System.identityHashCode(metatable), metatable, sharedFunctions);
+    }
+
+    private static String memberPath(String parent, String key) {
+      String segment = encodeSegment(key);
+      return parent.isEmpty() ? segment : parent + "." + segment;
+    }
+
+    private static String encodeSegment(String key) {
+      StringBuilder encoded = new StringBuilder(key.length());
+      for (int index = 0; index < key.length(); ++index) {
+        char character = key.charAt(index);
+        if (character == '%' || character == '.' || character == '@' || character == '$') {
+          encoded.append('%').append(HEX[character >> 4]).append(HEX[character & 0xF]);
+        } else {
+          encoded.append(character);
+        }
+      }
+      return encoded.toString();
     }
   }
 }

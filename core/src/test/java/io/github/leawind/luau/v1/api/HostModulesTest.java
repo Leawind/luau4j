@@ -130,7 +130,7 @@ class HostModulesTest {
 
       assertEquals(
           List.of(
-              new LuauTable(
+              LuauTable.of(
                   Map.of(
                       "message",
                       new LuauString("你好"),
@@ -146,7 +146,7 @@ class HostModulesTest {
               new LuauString("值😀"),
               new LuauBuffer(new byte[] {0, 1, -1}),
               new LuauArray(List.of(new LuauNumber(1), new LuauString("two"))),
-              new LuauTable(Map.of("key", new LuauString("value"))));
+              LuauTable.of(Map.of("key", new LuauString("value"))));
       for (var value : safeValues) {
         assertEquals(
             List.of(value), completed(first.invokeExport("roundTrip", List.of(value))).values());
@@ -319,33 +319,38 @@ class HostModulesTest {
         () -> {
           factories.incrementAndGet();
           AtomicInteger counter = new AtomicInteger();
-          return Map.of(
-              "echo",
-              (HostFunction) (context, arguments) -> arguments,
-              "next",
-              (HostFunction)
-                  (context, arguments) -> List.of(new LuauNumber(counter.incrementAndGet())),
-              "contextName",
-              (HostFunction)
-                  (context, arguments) ->
-                      List.of(new LuauString(context.require(Device.class).name())),
-              "expectedFailure",
-              (HostFunction)
-                  (context, arguments) -> {
-                    throw new HostCallException("safe failure");
-                  },
-              "unexpectedFailure",
-              (HostFunction)
-                  (context, arguments) -> {
-                    throw new IllegalStateException("private implementation detail");
-                  },
-              "emit",
-              (HostFunction)
-                  (context, arguments) -> {
-                    long bytes = (long) ((LuauNumber) arguments.get(0)).value();
-                    context.recordOutputBytes(bytes);
-                    return List.of(new LuauNumber(bytes));
-                  });
+          return LuauTable.builder()
+              .field("echo", (HostFunction) (context, arguments) -> arguments)
+              .field(
+                  "next",
+                  (HostFunction)
+                      (context, arguments) -> List.of(new LuauNumber(counter.incrementAndGet())))
+              .field(
+                  "contextName",
+                  (HostFunction)
+                      (context, arguments) ->
+                          List.of(new LuauString(context.require(Device.class).name())))
+              .field(
+                  "expectedFailure",
+                  (HostFunction)
+                      (context, arguments) -> {
+                        throw new HostCallException("safe failure");
+                      })
+              .field(
+                  "unexpectedFailure",
+                  (HostFunction)
+                      (context, arguments) -> {
+                        throw new IllegalStateException("private implementation detail");
+                      })
+              .field(
+                  "emit",
+                  (HostFunction)
+                      (context, arguments) -> {
+                        long bytes = (long) ((LuauNumber) arguments.get(0)).value();
+                        context.recordOutputBytes(bytes);
+                        return List.of(new LuauNumber(bytes));
+                      })
+              .build();
         });
   }
 

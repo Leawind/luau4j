@@ -43,7 +43,10 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
-                Map.of("next", (HostFunction) (context, arguments) -> List.of(new LuauNumber(1))));
+                LuauTable.of(
+                    Map.of(
+                        "next",
+                        (HostFunction) (context, arguments) -> List.of(new LuauNumber(1)))));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -84,10 +87,11 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { large: () -> string }",
             () ->
-                Map.of(
-                    "large",
-                    (HostFunction)
-                        (context, arguments) -> List.of(new LuauString("x".repeat(1024)))));
+                LuauTable.of(
+                    Map.of(
+                        "large",
+                        (HostFunction)
+                            (context, arguments) -> List.of(new LuauString("x".repeat(1024))))));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -176,7 +180,10 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
-                Map.of("next", (HostFunction) (context, arguments) -> List.of(new LuauNumber(1))));
+                LuauTable.of(
+                    Map.of(
+                        "next",
+                        (HostFunction) (context, arguments) -> List.of(new LuauNumber(1)))));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -240,7 +247,10 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
-                Map.of("next", (HostFunction) (context, arguments) -> List.of(new LuauNumber(1))));
+                LuauTable.of(
+                    Map.of(
+                        "next",
+                        (HostFunction) (context, arguments) -> List.of(new LuauNumber(1)))));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -285,10 +295,11 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { large: () -> string }",
             () ->
-                Map.of(
-                    "large",
-                    (HostFunction)
-                        (context, arguments) -> List.of(new LuauString("x".repeat(256)))));
+                LuauTable.of(
+                    Map.of(
+                        "large",
+                        (HostFunction)
+                            (context, arguments) -> List.of(new LuauString("x".repeat(256))))));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -452,15 +463,16 @@ class RuntimeBoundariesTest {
             "1",
             "return (nil :: any) :: { multi: () -> (buffer, {[string]: string}) }",
             () ->
-                Map.of(
-                    "multi",
-                    (HostFunction)
-                        (context, arguments) -> {
-                          context.recordOutputBytes(7);
-                          return List.of(
-                              new LuauBuffer(new byte[100]),
-                              new LuauTable(Map.of("k", new LuauString("v"))));
-                        }));
+                LuauTable.of(
+                    Map.of(
+                        "multi",
+                        (HostFunction)
+                            (context, arguments) -> {
+                              context.recordOutputBytes(7);
+                              return List.of(
+                                  new LuauBuffer(new byte[100]),
+                                  LuauTable.of(Map.of("k", new LuauString("v"))));
+                            })));
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -519,7 +531,7 @@ class RuntimeBoundariesTest {
               List.of(
                   new LuauArray(List.of(new LuauNumber(1), new LuauNumber(2))),
                   new LuauArray(List.of()),
-                  new LuauTable(Map.of("k", new LuauArray(List.of())))));
+                  LuauTable.of(Map.of("k", new LuauArray(List.of())))));
       instance.invokeExport("save", List.of(nested));
       var read =
           assertInstanceOf(
