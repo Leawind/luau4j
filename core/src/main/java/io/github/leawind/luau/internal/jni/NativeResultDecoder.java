@@ -2,6 +2,7 @@ package io.github.leawind.luau.internal.jni;
 
 import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
 import io.github.leawind.luau.v1.api.compile.SourceRange;
+import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.debug.SourceLocation;
 import io.github.leawind.luau.v1.api.debug.StackFrame;
@@ -10,6 +11,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
@@ -115,6 +117,25 @@ public final class NativeResultDecoder {
   public static List<CompilationDiagnostic> decodeDiagnostics(
       NativeCompilationDiagnostic[] diagnostics) {
     return Arrays.stream(diagnostics).map(NativeResultDecoder::decodeDiagnostic).toList();
+  }
+
+  /**
+   * Decodes the functions a native coverage walk reported.
+   *
+   * @param coverage the functions, in the order the VM walked them
+   * @return the decoded functions
+   */
+  public static List<FunctionCoverage> decodeCoverage(NativeFunctionCoverage[] coverage) {
+    List<FunctionCoverage> functions = new ArrayList<>(coverage.length);
+    for (NativeFunctionCoverage function : coverage) {
+      functions.add(
+          new FunctionCoverage(
+              new String(function.nameUtf8(), StandardCharsets.UTF_8),
+              function.lineDefined(),
+              function.depth(),
+              function.lineHits()));
+    }
+    return List.copyOf(functions);
   }
 
   public static CompilationDiagnostic decodeDiagnostic(NativeCompilationDiagnostic diagnostic) {

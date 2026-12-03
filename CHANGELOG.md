@@ -30,6 +30,9 @@ Changes:
   A failure whose value has no representation at the boundary reports its message instead.
 - A paused program can be inspected through its debugger: the coroutines it created, the call frames of each coroutine, locals and arguments with read and write access, closure upvalues, a formatted stack trace, a breakpoint placed on a closure, raw single-step mode and a hook that runs on a suspended coroutine.
   A handle read from one pause stops working when execution continues.
+- A loaded module reports the line coverage of its functions, one entry per function and line, when the program was compiled with coverage enabled.
+- A suspended yield can be resumed with an error value: the yield expression raises it, so a protecting `pcall` catches it and an unprotected yield fails the invocation.
+- A host break hook can ask whether execution stands on a breakpoint instruction.
 
 ## 0.2.0
 

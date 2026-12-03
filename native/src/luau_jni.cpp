@@ -352,6 +352,8 @@ struct NativeScriptInstance
     std::string rootModuleName;
     std::unordered_map<std::string, std::string> moduleBytecodes;
     std::unordered_map<std::string, int> moduleCache;
+    // The root closure of every loaded module, retained in the registry so module breakpoints and
+    // coverage can reach the same prototype the VM executed.
     std::unordered_map<std::string, int> moduleClosureRefs;
     std::unordered_set<std::string> loadingModules;
     std::unordered_map<std::string, std::unordered_set<int>> breakpoints;
@@ -364,6 +366,9 @@ struct NativeScriptInstance
     bool initialized = false;
     bool paused = false;
     bool skipBreakpointOnce = false;
+    // The state whose debugbreak hook is running, which is the breakpoint context atBreakpoint
+    // answers for; null outside that hook.
+    lua_State* debugCallbackState = nullptr;
     ActiveOperation activeOperation = ActiveOperation::None;
     StepMode stepMode = StepMode::None;
     std::string stepStartModule;
@@ -487,6 +492,12 @@ struct NativeScriptInstance
     ~NativeScriptInstance()
     {
         releaseDebugFunctions();
+        if (globalState != nullptr)
+        {
+            for (const auto& entry : moduleClosureRefs)
+                lua_unref(globalState.get(), entry.second);
+        }
+        moduleClosureRefs.clear();
         // Closing the VM frees its threads and heap blocks, which is where the host's thread and
         // free hooks fire, so the references those hooks use have to outlive the close.
         globalState.reset();
@@ -718,6 +729,9 @@ struct JniSymbols
     jclass debugFrame = nullptr;
     jmethodID debugFrameConstructor = nullptr;
 
+    jclass functionCoverage = nullptr;
+    jmethodID functionCoverageConstructor = nullptr;
+
     jclass runnable = nullptr;
     jmethodID runnableRun = nullptr;
 };
@@ -791,6 +805,7 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
         &symbols.debugValue,
         &symbols.debugVariable,
         &symbols.debugFrame,
+        &symbols.functionCoverage,
         &symbols.runnable,
     };
     for (jclass* entry : classes)
@@ -1201,6 +1216,15 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         },
     };
     if (!resolveMethods(env, symbols.debugFrame, debugFrameMethods))
+        return false;
+
+    symbols.functionCoverage = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeFunctionCoverage");
+    if (symbols.functionCoverage == nullptr)
+        return false;
+    const JniMethod functionCoverageMethods[] = {
+        {"<init>", "([BII[I)V", &symbols.functionCoverageConstructor},
+    };
+    if (!resolveMethods(env, symbols.functionCoverage, functionCoverageMethods))
         return false;
 
     symbols.runnable = resolveClass(env, "java/lang/Runnable");
@@ -3936,13 +3960,19 @@ void hostUserThread(lua_State* parent, lua_State* child)
 
 void hostDebugBreak(lua_State* state)
 {
-    invokeHostCallback(
-        state,
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+        return;
+    lua_State* previous = instance->debugCallbackState;
+    instance->debugCallbackState = state;
+    invokeHostCallbackOn(
+        instance,
         [](JNIEnv* env, const HostCallbackSymbols* symbols, jobject callbacks)
         {
             env->CallStaticVoidMethod(symbols->dispatcher, symbols->debugBreak, callbacks);
         }
     );
+    instance->debugCallbackState = previous;
 }
 
 void hostDebugStep(lua_State* state)
@@ -5694,6 +5724,185 @@ extern "C"
         return static_cast<jint>(resolvedLine);
     }
 
+    struct CoverageEntry
+    {
+        std::string name;
+        int linedefined = 0;
+        int depth = 0;
+        std::vector<jint> lineHits;
+    };
+
+    struct CoverageWalk
+    {
+        std::vector<CoverageEntry> functions;
+        bool stopped = false;
+    };
+
+    /**
+     * Copies one function lua_getcoverage reports. The walk cannot report a failure back into the
+     * VM, so an allocation failure stops the collection and leaves the failure to the caller; no
+     * exception leaves this frame and no JNI call is made here.
+     */
+    void collectCoverage(void* context, const char* function, int linedefined, int depth, const int* hits, size_t size)
+    {
+        auto* walk = static_cast<CoverageWalk*>(context);
+        if (walk->stopped)
+            return;
+
+        try
+        {
+            CoverageEntry entry;
+            entry.name = function == nullptr ? std::string() : std::string(function);
+            entry.linedefined = linedefined;
+            entry.depth = depth;
+            const size_t firstLine = linedefined < 0 ? 0 : static_cast<size_t>(linedefined);
+            if (firstLine < size)
+            {
+                entry.lineHits.assign(hits + firstLine, hits + size);
+                // Upstream marks a line without a coverage instruction as -1; the Java API reports
+                // a plain hit count, where such a line is 0.
+                for (jint& value : entry.lineHits)
+                    value = value < 0 ? 0 : value;
+            }
+            walk->functions.push_back(std::move(entry));
+        }
+        catch (...)
+        {
+            walk->stopped = true;
+        }
+    }
+
+    jobjectArray newCoverageArray(JNIEnv* env, const CoverageWalk& walk)
+    {
+        using namespace leawind::luau;
+
+        const JniSymbols* symbols = jniSymbols(env);
+        if (symbols == nullptr)
+            return nullptr;
+
+        jobjectArray result = env->NewObjectArray(static_cast<jsize>(walk.functions.size()), symbols->functionCoverage, nullptr);
+        if (result == nullptr)
+            return nullptr;
+
+        for (size_t index = 0; index < walk.functions.size(); ++index)
+        {
+            const CoverageEntry& entry = walk.functions[index];
+            jbyteArray name = newByteArray(env, entry.name);
+            jintArray lineHits = env->NewIntArray(static_cast<jsize>(entry.lineHits.size()));
+            if (name == nullptr || lineHits == nullptr)
+            {
+                if (name != nullptr)
+                    env->DeleteLocalRef(name);
+                if (lineHits != nullptr)
+                    env->DeleteLocalRef(lineHits);
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
+            if (!entry.lineHits.empty())
+            {
+                env->SetIntArrayRegion(lineHits, 0, static_cast<jsize>(entry.lineHits.size()), entry.lineHits.data());
+            }
+            jobject coverage = env->NewObject(
+                symbols->functionCoverage,
+                symbols->functionCoverageConstructor,
+                name,
+                static_cast<jint>(entry.linedefined),
+                static_cast<jint>(entry.depth),
+                lineHits
+            );
+            env->DeleteLocalRef(name);
+            env->DeleteLocalRef(lineHits);
+            if (coverage == nullptr)
+            {
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
+            env->SetObjectArrayElement(result, static_cast<jsize>(index), coverage);
+            env->DeleteLocalRef(coverage);
+            if (env->ExceptionCheck())
+            {
+                env->DeleteLocalRef(result);
+                return nullptr;
+            }
+        }
+        return result;
+    }
+
+    jobjectArray coverageImpl(JNIEnv* env, jlong handle, jbyteArray moduleNameUtf8)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || instance->thread == nullptr)
+        {
+            throwNativeException(env, "Script instance cannot report coverage in its current state");
+            return nullptr;
+        }
+
+        const std::string moduleName = getUtf8Bytes(env, moduleNameUtf8);
+        if (env->ExceptionCheck())
+            return nullptr;
+
+        const JniSymbols* symbols = jniSymbols(env);
+        if (symbols == nullptr)
+            return nullptr;
+        const auto loaded = instance->moduleClosureRefs.find(moduleName);
+        if (loaded == instance->moduleClosureRefs.end())
+            return env->NewObjectArray(0, symbols->functionCoverage, nullptr);
+
+        lua_State* thread = instance->thread;
+        const int top = lua_gettop(thread);
+        lua_getref(thread, loaded->second);
+        if (!lua_isfunction(thread, -1))
+        {
+            lua_settop(thread, top);
+            throwNativeException(env, "Retained module root is not a Luau function");
+            return nullptr;
+        }
+        CoverageWalk walk;
+        try
+        {
+            lua_getcoverage(thread, -1, &walk, collectCoverage);
+        }
+        catch (const std::exception& exception)
+        {
+            lua_settop(thread, top);
+            throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+            return nullptr;
+        }
+        catch (...)
+        {
+            lua_settop(thread, top);
+            throwNativeException(env, "Unknown native Luau failure");
+            return nullptr;
+        }
+        lua_settop(thread, top);
+        if (walk.stopped)
+        {
+            throwNativeException(env, "Failed to collect Luau coverage");
+            return nullptr;
+        }
+        return newCoverageArray(env, walk);
+    }
+
+    jint debugAtBreakpointImpl(JNIEnv* env, jlong handle)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr)
+        {
+            throwNativeException(env, "Script instance handle is null");
+            return 0;
+        }
+        // The host hook only runs while the VM sits on a breakpoint instruction, so its lifetime is
+        // exactly the breakpoint context this answers for. lua_atbreakpoint cannot answer inside
+        // that hook: the call hook that dispatched the debugger temporarily moves the saved
+        // instruction pointer past the breakpoint, so the upstream call reports 0 there. Outside
+        // the hook there is no breakpoint context to report, as the Java API documents.
+        return instance->debugCallbackState != nullptr ? 1 : 0;
+    }
+
     void requestPauseInstanceImpl(JNIEnv* env, jlong handle)
     {
         using namespace leawind::luau;
@@ -5824,6 +6033,58 @@ extern "C"
         instance->currentHostContext = hostContext;
         startExecutionSegment(thread, instance->context);
         const int executionStatus = lua_resume(thread, nullptr, valueCount);
+        finishExecutionSegment(instance->context);
+        instance->currentHostContext = nullptr;
+
+        jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
+        if (!executionSuspended(instance->context.lastStatus))
+        {
+            instance->loadingModules.erase(instance->rootModuleName);
+            instance->activeOperation = ActiveOperation::None;
+            if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
+                instance->faulted = true;
+            else if (operation == ActiveOperation::Initialize)
+                instance->initialized = true;
+        }
+        return result;
+    }
+
+    jobject resumeYieldedErrorInstanceImpl(JNIEnv* env, jlong handle, jobject errorValue, jobject hostContext)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || !yieldSuspended(*instance))
+        {
+            throwNativeException(env, "Script instance is not suspended by a yield");
+            return nullptr;
+        }
+        if (hostContext == nullptr)
+        {
+            throwNativeException(env, "Native host call context must not be null");
+            return nullptr;
+        }
+        if (errorValue == nullptr)
+        {
+            throwNativeException(env, "Native resume error value must not be null");
+            return nullptr;
+        }
+
+        lua_State* thread = instance->thread;
+        // Drop the yielded values; lua_resumeerror raises the value left at the top of the stack.
+        lua_settop(thread, 0);
+        ValueCodecContext valueContext;
+        if (!pushNativeValue(env, thread, errorValue, valueContext, 0))
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, valueContext.error.empty() ? "Failed to decode the resume error value" : valueContext.error);
+            return nullptr;
+        }
+
+        const ActiveOperation operation = instance->activeOperation;
+        instance->currentHostContext = hostContext;
+        startExecutionSegment(thread, instance->context);
+        const int executionStatus = lua_resumeerror(thread, nullptr);
         finishExecutionSegment(instance->context);
         instance->currentHostContext = nullptr;
 
@@ -6158,6 +6419,24 @@ extern "C"
         );
     }
 
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeYieldedErrorInstance(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jobject errorValue,
+        jobject hostContext
+    )
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return resumeYieldedErrorInstanceImpl(env, handle, errorValue, hostContext);
+            }
+        );
+    }
+
     JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_terminatePausedInstance(JNIEnv* env, jclass, jlong handle)
     {
         using namespace leawind::luau;
@@ -6467,6 +6746,26 @@ extern "C"
         return -1;
     }
 
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugAtBreakpoint(JNIEnv* env, jclass, jlong handle)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return debugAtBreakpointImpl(env, handle);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return 0;
+    }
+
     JNIEXPORT void JNICALL
     Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSingleStep(JNIEnv* env, jclass, jlong handle, jlong threadId, jboolean enabled)
     {
@@ -6505,5 +6804,18 @@ extern "C"
             if (!env->ExceptionCheck())
                 throwNativeException(env, "Unknown native Luau failure");
         }
+    }
+
+    JNIEXPORT jobjectArray JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_coverage(JNIEnv* env, jclass, jlong handle, jbyteArray moduleNameUtf8)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobjectArray>(
+            env,
+            [&]()
+            {
+                return coverageImpl(env, handle, moduleNameUtf8);
+            }
+        );
     }
 }

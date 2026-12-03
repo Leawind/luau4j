@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.debug.Breakpoint;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
+import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
@@ -68,6 +69,79 @@ class YieldResumeTest {
       assertTrue(
           completed.metrics().runtime().compareTo(yielded.metrics().runtime()) >= 0,
           "the resumed segment adds to the accumulated runtime");
+      assertFalse(instance.isFaulted());
+    }
+  }
+
+  @Test
+  void resumesYieldedExecutionWithAnError() {
+    var compilation =
+        LuauRuntime.compile(
+            "yield/error",
+            """
+            local resumed: number = coroutine.yield(1) :: number
+            return resumed
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertThrows(NullPointerException.class, () -> instance.resumeYieldedError(null));
+      assertEquals(
+          "Script instance is not suspended by a yield",
+          assertThrows(
+                  IllegalStateException.class,
+                  () -> instance.resumeYieldedError(new LuauString("boom")))
+              .getMessage());
+
+      assertEquals(
+          List.of(new LuauNumber(1)),
+          assertInstanceOf(ExecutionResult.Yielded.class, instance.execute()).values());
+      var failed =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class,
+              instance.resumeYieldedError(new LuauString("boom")));
+      assertEquals(
+          new LuauString("boom"),
+          assertInstanceOf(ErrorValue.Data.class, failed.errorValue().orElseThrow()).value());
+      assertTrue(failed.message().contains("boom"), failed::message);
+      assertTrue(instance.isFaulted());
+    }
+  }
+
+  @Test
+  void anErrorResumeIsCaughtByThePcallProtectingTheYield() {
+    var compilation =
+        LuauRuntime.compile(
+            "yield/error-pcall",
+            """
+            local ok, value = pcall(function()
+                coroutine.yield(1)
+            end)
+            if ok then
+                return "completed"
+            end
+            return value
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertEquals(
+          List.of(new LuauNumber(1)),
+          assertInstanceOf(ExecutionResult.Yielded.class, instance.execute()).values());
+      assertEquals(
+          List.of(new LuauString("caught")),
+          assertInstanceOf(
+                  ExecutionResult.Completed.class,
+                  instance.resumeYieldedError(new LuauString("caught")))
+              .values());
+      assertEquals(
+          "Script instance is not suspended by a yield",
+          assertThrows(
+                  IllegalStateException.class,
+                  () -> instance.resumeYieldedError(new LuauString("again")))
+              .getMessage());
       assertFalse(instance.isFaulted());
     }
   }

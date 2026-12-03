@@ -1,0 +1,162 @@
+package io.github.leawind.luau.v1.api;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.github.leawind.luau.v1.api.compile.CompileOptions;
+import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
+import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauNumber;
+import io.github.leawind.luau.v1.api.value.LuauString;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class CoverageTest {
+  private static final String MODULE = "coverage/branches";
+  private static final String PROGRAM =
+      """
+      local function classify(value: number): string
+          if value > 0 then
+              return "positive"
+          else
+              return "non-positive"
+          end
+      end
+
+      local result = classify(1)
+      return result
+      """;
+  private static final CompileOptions COVERED = CompileOptions.builder().coverageLevel(2).build();
+
+  @Test
+  void reportsHitsPerFunctionAndNestingDepth() {
+    var compilation = LuauRuntime.compile(MODULE, PROGRAM, COVERED);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertEquals(
+          List.of(new LuauString("positive")),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+
+      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      assertEquals(2, coverage.size(), coverage::toString);
+
+      FunctionCoverage root = coverage.get(0);
+      assertEquals(0, root.depth(), root::toString);
+      assertTrue(hitsAt(root, 9) > 0, root::toString);
+      assertTrue(hitsAt(root, 10) > 0, root::toString);
+
+      FunctionCoverage classify = coverage.get(1);
+      assertEquals(1, classify.depth(), classify::toString);
+      assertEquals("classify", classify.name());
+      assertTrue(hitsAt(classify, 2) > 0, classify::toString);
+      assertTrue(hitsAt(classify, 3) > 0, classify::toString);
+      assertEquals(0, hitsAt(classify, 5), "the branch that never ran must report no hits");
+    }
+  }
+
+  @Test
+  void reportsCoverageWhileTheInvocationIsPaused() {
+    var compilation = LuauRuntime.compile(MODULE, PROGRAM, COVERED);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertEquals(10, instance.debugger().setBreakpoint(MODULE, 10).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
+
+      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      assertEquals(2, coverage.size(), coverage::toString);
+      assertTrue(hitsAt(coverage.get(1), 3) > 0, coverage.get(1)::toString);
+    }
+  }
+
+  @Test
+  void reportsZeroWhenTheProgramHasNoCoverageInstrumentation() {
+    var compilation = LuauRuntime.compile(MODULE, PROGRAM);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+
+      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      assertEquals(2, coverage.size(), coverage::toString);
+      for (FunctionCoverage function : coverage) {
+        assertTrue(function.lineHits().length > 0, function::toString);
+        assertArrayEquals(
+            new int[function.lineHits().length], function.lineHits(), function::toString);
+      }
+    }
+  }
+
+  @Test
+  void reportsCoverageOnlyForModulesTheInstanceLoaded() {
+    var compilation =
+        LuauRuntime.compile(
+            "coverage/main",
+            Map.of(
+                "coverage/main", "local lib = require(\"coverage/lib\")\nreturn lib.value",
+                "coverage/lib", "return {value = 7}",
+                "coverage/unused", "return {value = 8}"),
+            COVERED);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertEquals(
+          List.of(new LuauNumber(7)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+
+      List<FunctionCoverage> lib = instance.coverage("coverage/lib");
+      assertEquals(1, lib.size(), lib::toString);
+      assertEquals(0, lib.get(0).depth(), lib.get(0)::toString);
+      assertTrue(hitsAt(lib.get(0), 1) > 0, lib.get(0)::toString);
+
+      assertFalse(instance.coverage("coverage/main").isEmpty());
+      assertTrue(instance.coverage("coverage/unused").isEmpty());
+      assertTrue(instance.coverage("coverage/not-registered").isEmpty());
+    }
+  }
+
+  @Test
+  void rejectsCoverageFromAnUnusableInstance() {
+    var compilation = LuauRuntime.compile(MODULE, PROGRAM, COVERED);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
+      ScriptInstance closed = chunk.createInstance();
+      assertThrows(NullPointerException.class, () -> closed.coverage(null));
+      closed.close();
+      assertEquals(
+          "Script instance is closed",
+          assertThrows(IllegalStateException.class, () -> closed.coverage(MODULE)).getMessage());
+    }
+
+    var failing = LuauRuntime.compile("coverage/failing", "error('boom')", COVERED);
+    assertTrue(failing.successful(), () -> failing.diagnostics().toString());
+
+    try (CompiledChunk chunk = failing.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
+      assertEquals(
+          "Script instance is faulted",
+          assertThrows(IllegalStateException.class, () -> instance.coverage("coverage/failing"))
+              .getMessage());
+    }
+  }
+
+  private static int hitsAt(FunctionCoverage function, int line) {
+    int index = line - function.lineDefined();
+    assertTrue(
+        index >= 0 && index < function.lineHits().length,
+        () -> "line " + line + " is outside " + function);
+    return function.lineHits()[index];
+  }
+}

@@ -16,10 +16,13 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
+import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -60,6 +63,48 @@ class ScriptDebuggerTest {
           end,
       }
       """;
+
+  @Test
+  void reportsTheBreakpointContextOnlyInsideTheDebugBreakHook() {
+    var compilation =
+        LuauRuntime.compile(
+            "debug/atbreakpoint",
+            """
+            local value = 40
+            value += 2
+            return value
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    AtomicReference<ScriptInstance> created = new AtomicReference<>();
+    List<Boolean> observed = new ArrayList<>();
+    HostCallbacks callbacks =
+        new HostCallbacks() {
+          @Override
+          public void debugBreak() {
+            ScriptInstance instance = created.get();
+            observed.add(instance != null && instance.debugger().atBreakpoint());
+          }
+        };
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(64L * 1024 * 1024, Map.of(), callbacks))) {
+      created.set(instance);
+      assertFalse(instance.debugger().atBreakpoint());
+      assertEquals(2, instance.debugger().setBreakpoint("debug/atbreakpoint", 2).resolvedLine());
+
+      assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
+      assertFalse(instance.debugger().atBreakpoint());
+      assertFalse(observed.isEmpty());
+      assertTrue(observed.stream().allMatch(Boolean::booleanValue), observed::toString);
+
+      assertFalse(instance.debugger().atBreakpoint());
+      assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
+      assertTrue(observed.stream().allMatch(Boolean::booleanValue), observed::toString);
+      assertFalse(instance.debugger().atBreakpoint());
+    }
+  }
 
   @Test
   void debuggerOperationsRequireTheInstanceOwnerThread() throws InterruptedException {
