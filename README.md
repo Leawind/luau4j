@@ -127,6 +127,18 @@ var config = new InstanceConfig(64L << 20, Map.of("vector", LuauNil.INSTANCE));
 
 Every type and member is documented in the javadoc that ships with the release.
 
+## Upstream surface
+
+The interfaces Luau offers its embedder are passed through rather than reshaped.
+
+`InstanceConfig` takes the VM callback hooks (`HostCallbacks`), the standard libraries to open and the heap limit.
+`CompileOptions` carries every `lua_CompileOptions` field, and `ScriptInstance` offers every `lua_gc` operation.
+
+A script may suspend itself with a yield: the call returns `ExecutionResult.Yielded`, and `resumeYielded` supplies the values of the yield expression.
+A runtime failure carries the value Luau raised as `ErrorValue`, and a host function raises one with `HostCallException.withValue`.
+
+A paused program is inspectable. `ScriptDebugger` lists the coroutines, their frames, locals, arguments and upvalues, formats a stack trace, and places a breakpoint on a closure.
+
 ## Third-party notices
 
 This project embeds and distributes the [Luau](https://github.com/luau-lang/luau) implementation under the MIT License, which is based on the Lua 5.x implementation, also under the MIT License.

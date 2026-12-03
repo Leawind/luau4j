@@ -8,9 +8,17 @@ Breaking changes:
   A host that supplies an export table returns the table itself.
 - `ExecutionResult.RuntimeFailed` carries the error value Luau raised, as `ErrorValue`, beside the message.
   A non-string error keeps the value itself when it is data and its Luau type name otherwise, so it no longer reads `Unknown Luau error`.
+- A shared execution allowance is tracked by the caller: `ExecutionScope` is gone, and `ExecutionBudget.remainingAfter` with `ExecutionMetrics.plus` compute the remainder of an allowance across calls.
+- `InstanceConfig` also fixes the VM callback hooks and the standard libraries of an instance.
 
 Changes:
 
+- The VM callback hooks of Luau reach the host: safepoints, thread creation and destruction, the debugger events, coroutine resume, allocation and release, atoms and finalizers.
+  A hook that asks for an interrupt ends the current call, which reports a failure.
+- The compiler accepts every option Luau defines, including the type and constant callbacks of a library member.
+- A program can drive the collector through every garbage-collection operation Luau offers, and an instance opens only the standard libraries it asks for.
+- A script may suspend itself with `coroutine.yield`: the call returns the yielded values, and resuming continues with the values handed back.
+  A suspended call keeps its host context and its remaining budget, and the time it stays suspended is not charged to it.
 - Tables a host provides may be nested, may carry data beside their functions, and may have a metatable.
   Scripts call their members and use methods and operators such as addition, length, equality and conversion to text on them.
 - A table a host provides is read-only for the script, and the script cannot hand one back as data.
