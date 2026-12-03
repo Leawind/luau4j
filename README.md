@@ -115,6 +115,14 @@ var chunk = LuauRuntime.compile("main", Map.of("main", source), contract).chunk(
 var instance = chunk.createInstance(config);
 ```
 
+A global may also take the name of a standard library, which closes that library for the instance.
+The contract declares the name with type `nil`, and the configuration supplies `LuauNil`; a script that reaches for the library then fails to compile instead of failing at run time.
+
+```java
+var contract = HostContract.of(Map.of("vector", "nil"));
+var config = new InstanceConfig(64L << 20, Map.of("vector", LuauNil.INSTANCE));
+```
+
 Every type and member is documented in the javadoc that ships with the release.
 
 ## Third-party notices
