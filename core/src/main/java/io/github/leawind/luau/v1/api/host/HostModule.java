@@ -8,7 +8,11 @@ import java.util.Objects;
  * A typed Java host module available only to programs that explicitly compile with it.
  *
  * <p>{@code typeDeclaration} is a strict Luau module body describing the value returned by {@code
- * require(name)}. It is type-checked but never executed.
+ * require(name)}. It is type-checked but never executed. A table the module hands out with a
+ * metatable is typed as {@code typeof(setmetatable({} :: Table, {} :: Meta))}, where {@code Meta}
+ * declares the metamethods; the type checker then accepts the operators the script applies to it.
+ * The top-level type aliases of the declaration are also visible to the global types of the {@link
+ * HostContract} the program is compiled with.
  *
  * @param name the logical module name: non-blank, at most 256 UTF-8 bytes, with no backslash, NUL,
  *     whitespace or control character and no empty, {@code .} or {@code ..} segment

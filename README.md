@@ -92,13 +92,17 @@ var origin = LuauTable.builder().field("x", new LuauNumber(0)).field("y", new Lu
 var offset = LuauTable.builder().field("x", new LuauNumber(1)).field("y", new LuauNumber(2))
     .field("z", new LuauNumber(3)).metatable(metatable).build();
 
-var vec = new HostModule("vec3", "1",
-    "export type Vec3 = { x: number, y: number, z: number }\nreturn (nil :: any) :: { origin: Vec3, offset: Vec3 }",
-    () -> LuauTable.of("origin", origin, "offset", offset));
+var vec = new HostModule("vec3", "1", """
+    type Vec3Table = { x: number, y: number, z: number }
+    type Vec3Meta = { __add: (Vec3, Vec3) -> Vec3 }
+    export type Vec3 = typeof(setmetatable({} :: Vec3Table, {} :: Vec3Meta))
+    return (nil :: any) :: { origin: Vec3, offset: Vec3 }
+    """, () -> LuauTable.of("origin", origin, "offset", offset));
 ```
 
 The script reaches the module with `require("vec3")`.
 It writes `vec.origin + vec.offset`, and `__add` receives both operands.
+The type of the export states the operators as well: `typeof(setmetatable(...))` is how a Luau type says that a table carries a metatable, so the type checker accepts the operator and a misspelt one is still an error.
 
 The contract the program is compiled with declares the type of each global.
 The configuration of an instance fixes the heap limit and supplies the value of each global.
