@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.host.HostModuleFactory;
@@ -393,6 +394,51 @@ class HostValuesTest {
             List.of(new HostModule(VALUES_NAME, "1", declaration, factory)));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     return compilation.chunk().orElseThrow();
+  }
+
+  @Test
+  void hostFunctionsServeAsCallbacksOfTheStandardLibrary() {
+    AtomicInteger comparisons = new AtomicInteger();
+    HostFunction ascending =
+        (context, arguments) -> {
+          comparisons.incrementAndGet();
+          double left = ((LuauNumber) arguments.get(0)).value();
+          double right = ((LuauNumber) arguments.get(1)).value();
+          return List.of(new LuauBoolean(left < right));
+        };
+    HostFunction fail =
+        (context, arguments) -> {
+          throw new HostCallException("expected");
+        };
+
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { ascending: any, fail: any }",
+                () -> LuauTable.of("ascending", ascending, "fail", fail),
+                """
+                local host = require("test/values@1")
+                return {
+                    sort = function(): {number}
+                        local values = { 3, 1, 2 }
+                        table.sort(values, host.ascending)
+                        return values
+                    end,
+                    guarded = function(): (boolean, string)
+                        return pcall(host.fail)
+                    end,
+                }
+                """);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      assertEquals(
+          List.of(new LuauArray(List.of(new LuauNumber(1), new LuauNumber(2), new LuauNumber(3)))),
+          completed(instance.invokeExport("sort", List.of())).values());
+      assertTrue(comparisons.get() > 0);
+
+      ExecutionResult.Completed guarded = completed(instance.invokeExport("guarded", List.of()));
+      assertEquals(List.of(new LuauBoolean(false), new LuauString("expected")), guarded.values());
+    }
   }
 
   private static ExecutionResult.Completed completed(ExecutionResult result) {
