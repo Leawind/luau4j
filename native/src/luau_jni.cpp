@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -101,6 +102,49 @@ struct PauseSnapshot
     int line = 0;
     size_t stackDepth = 0;
     std::vector<DebugStackFrame> stackFrames;
+};
+
+constexpr int DEBUG_VALUE_DATA = 0;
+constexpr int DEBUG_VALUE_FUNCTION = 1;
+constexpr int DEBUG_VALUE_THREAD = 2;
+constexpr int DEBUG_VALUE_OPAQUE = 3;
+
+/**
+ * The debugger's view of the VM: the coroutines it created and the closures a pause retains.
+ *
+ * <p>It is declared before the VM state so that the thread-destruction callback still finds it
+ * intact while the VM is being closed.
+ */
+struct DebugState
+{
+    std::unordered_map<lua_State*, jlong> threadIds;
+    std::unordered_map<jlong, lua_State*> threads;
+    jlong nextThreadId = 1;
+    std::unordered_map<const void*, jlong> functionHandles;
+    std::unordered_map<jlong, int> functionRefs;
+    jlong nextFunctionHandle = 1;
+    std::unordered_set<lua_State*> singleStepThreads;
+
+    jlong threadId(lua_State* thread)
+    {
+        const auto existing = threadIds.find(thread);
+        if (existing != threadIds.end())
+            return existing->second;
+        const jlong id = nextThreadId++;
+        threadIds.emplace(thread, id);
+        threads.emplace(id, thread);
+        return id;
+    }
+
+    void forgetThread(lua_State* thread)
+    {
+        const auto existing = threadIds.find(thread);
+        if (existing == threadIds.end())
+            return;
+        threads.erase(existing->second);
+        threadIds.erase(existing);
+        singleStepThreads.erase(thread);
+    }
 };
 
 struct ExecutionContext
@@ -224,6 +268,7 @@ struct ValueCodecContext;
 int requireSourceModule(lua_State* state);
 int continueSourceModule(lua_State* state, int status);
 void inheritScriptThread(lua_State* parent, lua_State* child);
+void trackScriptThread(lua_State* parent, lua_State* child);
 void debuggerBreak(lua_State* state, lua_Debug* debug);
 void debuggerStep(lua_State* state, lua_Debug* debug);
 void stepDebugger(lua_State* state, NativeScriptInstance& instance);
@@ -301,6 +346,7 @@ struct HostFunctionHandle
 struct NativeScriptInstance
 {
     ExecutionContext context;
+    DebugState debugState;
     LuaStatePtr globalState;
     lua_State* thread = nullptr;
     std::string rootModuleName;
@@ -440,6 +486,7 @@ struct NativeScriptInstance
 
     ~NativeScriptInstance()
     {
+        releaseDebugFunctions();
         // Closing the VM frees its threads and heap blocks, which is where the host's thread and
         // free hooks fire, so the references those hooks use have to outlive the close.
         globalState.reset();
@@ -470,6 +517,18 @@ struct NativeScriptInstance
                moduleBytecodes.find(rootModuleName) != moduleBytecodes.end();
     }
 
+    /** Releases the closures a pause retained; called when the pause ends or the VM is closed. */
+    void releaseDebugFunctions()
+    {
+        if (thread != nullptr && globalState != nullptr)
+        {
+            for (const auto& entry : debugState.functionRefs)
+                lua_unref(thread, entry.second);
+        }
+        debugState.functionHandles.clear();
+        debugState.functionRefs.clear();
+    }
+
     JNIEnv* environment() const
     {
         JNIEnv* env = nullptr;
@@ -478,6 +537,22 @@ struct NativeScriptInstance
         return env;
     }
 };
+
+/**
+ * Keeps the debugger's coroutine set in step with the VM. Luau reports thread creation and
+ * destruction through the userthread callback; a thread that is created is recorded, a thread that
+ * is collected is forgotten.
+ */
+void trackScriptThread(lua_State* parent, lua_State* child)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(parent != nullptr ? lua_getthreaddata(parent) : lua_getthreaddata(child));
+    if (instance == nullptr)
+        return;
+    if (parent != nullptr)
+        instance->debugState.threadId(child);
+    else
+        instance->debugState.forgetThread(child);
+}
 
 class InMemorySourceResolver final : public Luau::FileResolver
 {
@@ -631,6 +706,20 @@ struct JniSymbols
     jmethodID hostCallResultMessage = nullptr;
     jmethodID hostCallResultOutput = nullptr;
     jmethodID hostCallResultErrorValue = nullptr;
+
+    jclass debugThread = nullptr;
+    jmethodID debugThreadConstructor = nullptr;
+    jclass debugFunction = nullptr;
+    jmethodID debugFunctionConstructor = nullptr;
+    jclass debugValue = nullptr;
+    jmethodID debugValueConstructor = nullptr;
+    jclass debugVariable = nullptr;
+    jmethodID debugVariableConstructor = nullptr;
+    jclass debugFrame = nullptr;
+    jmethodID debugFrameConstructor = nullptr;
+
+    jclass runnable = nullptr;
+    jmethodID runnableRun = nullptr;
 };
 
 struct JniMethod
@@ -697,6 +786,12 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
         &symbols.optional,
         &symbols.system,
         &symbols.standardCharsets,
+        &symbols.debugThread,
+        &symbols.debugFunction,
+        &symbols.debugValue,
+        &symbols.debugVariable,
+        &symbols.debugFrame,
+        &symbols.runnable,
     };
     for (jclass* entry : classes)
     {
@@ -1050,7 +1145,72 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         return false;
     symbols.utf8Charset = env->NewGlobalRef(utf8);
     env->DeleteLocalRef(utf8);
-    return symbols.utf8Charset != nullptr;
+    if (symbols.utf8Charset == nullptr)
+        return false;
+
+    symbols.debugThread = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugThread");
+    if (symbols.debugThread == nullptr)
+        return false;
+    const JniMethod debugThreadMethods[] = {
+        {"<init>", "(JIII)V", &symbols.debugThreadConstructor},
+    };
+    if (!resolveMethods(env, symbols.debugThread, debugThreadMethods))
+        return false;
+
+    symbols.debugFunction = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugFunction");
+    if (symbols.debugFunction == nullptr)
+        return false;
+    const JniMethod debugFunctionMethods[] = {
+        {"<init>", "(J[B[BIIII)V", &symbols.debugFunctionConstructor},
+    };
+    if (!resolveMethods(env, symbols.debugFunction, debugFunctionMethods))
+        return false;
+
+    symbols.debugValue = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugValue");
+    if (symbols.debugValue == nullptr)
+        return false;
+    const JniMethod debugValueMethods[] = {
+        {
+            "<init>",
+            "(ILio/github/leawind/luau/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau/internal/jni/NativeDebugFunction;"
+            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[B)V",
+            &symbols.debugValueConstructor,
+        },
+    };
+    if (!resolveMethods(env, symbols.debugValue, debugValueMethods))
+        return false;
+
+    symbols.debugVariable = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugVariable");
+    if (symbols.debugVariable == nullptr)
+        return false;
+    const JniMethod debugVariableMethods[] = {
+        {"<init>", "([BLio/github/leawind/luau/internal/jni/NativeDebugValue;)V", &symbols.debugVariableConstructor},
+    };
+    if (!resolveMethods(env, symbols.debugVariable, debugVariableMethods))
+        return false;
+
+    symbols.debugFrame = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugFrame");
+    if (symbols.debugFrame == nullptr)
+        return false;
+    const JniMethod debugFrameMethods[] = {
+        {
+            "<init>",
+            "([B[B[B[BIIIIIIZZZLio/github/leawind/luau/internal/jni/NativeDebugFunction;)V",
+            &symbols.debugFrameConstructor,
+        },
+    };
+    if (!resolveMethods(env, symbols.debugFrame, debugFrameMethods))
+        return false;
+
+    symbols.runnable = resolveClass(env, "java/lang/Runnable");
+    if (symbols.runnable == nullptr)
+        return false;
+    symbols.runnableRun = env->GetMethodID(symbols.runnable, "run", "()V");
+    if (symbols.runnableRun == nullptr)
+        return false;
+
+    return true;
 }
 
 const JniSymbols* jniSymbols(JNIEnv* env)
@@ -1422,6 +1582,7 @@ void inheritScriptThread(lua_State* parent, lua_State* child)
 {
     if (parent != nullptr)
         lua_setthreaddata(child, lua_getthreaddata(parent));
+    trackScriptThread(parent, child);
     hostUserThread(parent, child);
 }
 
@@ -1468,8 +1629,16 @@ void debuggerStep(lua_State* state, lua_Debug*)
     auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
     if (instance == nullptr)
         return;
-    if (instance->stepMode != StepMode::None)
+    if (instance->stepMode == StepMode::None)
+    {
+        // A thread the host put into single-step mode pauses on every instruction it runs.
+        if (instance->debugState.singleStepThreads.find(state) != instance->debugState.singleStepThreads.end())
+            pauseForDebugger(state, 2);
+    }
+    else
+    {
         stepDebugger(state, *instance);
+    }
     hostDebugStep(state);
 }
 
@@ -3157,6 +3326,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         if (!instance.pauseSnapshot.has_value())
         {
             context.lastStatus = EXECUTION_RUNTIME_FAILED;
+            instance.releaseDebugFunctions();
             instance.paused = false;
             instance.pausedThreads.clear();
             lua_singlestep(thread, false);
@@ -3168,6 +3338,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         return newNativeExecutionResult(env, EXECUTION_PAUSED, nullptr, {}, context.elapsedNanos, context, &*instance.pauseSnapshot);
     }
 
+    instance.releaseDebugFunctions();
     instance.paused = false;
     instance.pauseSnapshot.reset();
     instance.pausedThreads.clear();
@@ -3277,7 +3448,9 @@ int resumePausedThreadChain(NativeScriptInstance& instance)
             dormantDepth += debugStackDepth(suspendedThreads[parentIndex]);
         instance.stepActiveThread = state;
         instance.stepDormantDepth = dormantDepth;
-        lua_singlestep(state, instance.stepMode != StepMode::None);
+        const bool singleStep =
+            instance.stepMode != StepMode::None || instance.debugState.singleStepThreads.find(state) != instance.debugState.singleStepThreads.end();
+        lua_singlestep(state, singleStep);
         executionStatus = lua_resume(state, nullptr, 0);
         if (executionStatus != LUA_BREAK)
             continue;
@@ -3300,6 +3473,7 @@ jobject terminatePausedExecution(JNIEnv* env, NativeScriptInstance& instance, st
     instance.loadingModules.clear();
     instance.pauseSnapshot.reset();
     instance.pausedThreads.clear();
+    instance.releaseDebugFunctions();
     instance.paused = false;
     instance.skipBreakpointOnce = false;
     instance.activeOperation = ActiveOperation::None;
@@ -4161,6 +4335,704 @@ jbyteArray compileSource(
     return result;
 }
 
+// -----------------------------------------------------------------------------------------------
+// Debugger access to the paused VM
+//
+// The Java API addresses a coroutine by a native identifier and a call frame by the level within
+// that coroutine; both resolve through the coroutine set the userthread callback maintains above.
+// A closure read out of the VM is retained through a registry reference for as long as the pause
+// lasts, so a caller can read its upvalues after the value left the stack.
+// -----------------------------------------------------------------------------------------------
+
+std::string debugText(const char* text)
+{
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+NativeScriptInstance* requireDebugInstance(JNIEnv* env, jlong handle, bool requirePaused)
+{
+    auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+    if (instance == nullptr)
+    {
+        throwNativeException(env, "Script instance handle is null");
+        return nullptr;
+    }
+    if (instance->faulted)
+    {
+        throwNativeException(env, "Script instance is faulted");
+        return nullptr;
+    }
+    if (requirePaused && !instance->paused)
+    {
+        throwNativeException(env, "Script instance is not in a debugger pause");
+        return nullptr;
+    }
+    return instance;
+}
+
+lua_State* requireDebugThread(JNIEnv* env, NativeScriptInstance& instance, jlong threadId)
+{
+    const auto found = instance.debugState.threads.find(threadId);
+    if (found == instance.debugState.threads.end())
+    {
+        throwNativeException(env, "Debugger thread handle is no longer valid");
+        return nullptr;
+    }
+    return found->second;
+}
+
+int debugPausedIndex(const NativeScriptInstance& instance, lua_State* thread)
+{
+    for (size_t index = 0; index < instance.pausedThreads.size(); ++index)
+    {
+        if (instance.pausedThreads[index] == thread)
+            return static_cast<int>(index);
+    }
+    return -1;
+}
+
+jobject newNativeDebugThread(JNIEnv* env, jlong id, int status, int pausedIndex, int stackDepth)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    return env->NewObject(
+        symbols->debugThread,
+        symbols->debugThreadConstructor,
+        id,
+        static_cast<jint>(status),
+        static_cast<jint>(pausedIndex),
+        static_cast<jint>(stackDepth)
+    );
+}
+
+/** Retains the closure at index and returns the handle that resolves it while the pause lasts. */
+jlong debugFunctionHandle(NativeScriptInstance& instance, lua_State* state, int index)
+{
+    const int absolute = lua_absindex(state, index);
+    const void* pointer = lua_topointer(state, absolute);
+    if (pointer == nullptr)
+        return 0;
+    const auto existing = instance.debugState.functionHandles.find(pointer);
+    if (existing != instance.debugState.functionHandles.end())
+        return existing->second;
+
+    const int reference = lua_ref(state, absolute);
+    if (reference == LUA_REFNIL)
+        return 0;
+    const jlong handle = instance.debugState.nextFunctionHandle++;
+    instance.debugState.functionHandles.emplace(pointer, handle);
+    instance.debugState.functionRefs.emplace(handle, reference);
+    return handle;
+}
+
+jobject newNativeDebugFunction(JNIEnv* env, jlong handle, const lua_Debug& info)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    jbyteArray name = newByteArray(env, debugText(info.name));
+    jbyteArray source = newByteArray(env, debugText(info.source));
+    if (name == nullptr || source == nullptr)
+    {
+        if (name != nullptr)
+            env->DeleteLocalRef(name);
+        if (source != nullptr)
+            env->DeleteLocalRef(source);
+        return nullptr;
+    }
+    jobject result = env->NewObject(
+        symbols->debugFunction,
+        symbols->debugFunctionConstructor,
+        handle,
+        name,
+        source,
+        static_cast<jint>(info.linedefined),
+        static_cast<jint>(info.protoid),
+        static_cast<jint>(info.bytecodeid),
+        static_cast<jint>(info.nupvals)
+    );
+    env->DeleteLocalRef(name);
+    env->DeleteLocalRef(source);
+    return result;
+}
+
+/** Retains the closure on top of the stack and describes it. */
+jobject newDebugFunctionFromTop(JNIEnv* env, NativeScriptInstance& instance, lua_State* state)
+{
+    lua_Debug info{};
+    if (lua_getinfo(state, -1, "nslu", &info) == 0)
+        return nullptr;
+    const jlong handle = debugFunctionHandle(instance, state, -1);
+    if (handle == 0)
+        return nullptr;
+    return newNativeDebugFunction(env, handle, info);
+}
+
+jobject newNativeDebugValue(
+    JNIEnv* env,
+    int kind,
+    jobject data,
+    jobject function,
+    jobject thread,
+    std::string_view typeName,
+    std::string_view description
+)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    jbyteArray typeNameBytes = newByteArray(env, typeName);
+    jbyteArray descriptionBytes = newByteArray(env, description);
+    if (typeNameBytes == nullptr || descriptionBytes == nullptr)
+    {
+        if (typeNameBytes != nullptr)
+            env->DeleteLocalRef(typeNameBytes);
+        if (descriptionBytes != nullptr)
+            env->DeleteLocalRef(descriptionBytes);
+        return nullptr;
+    }
+    jobject result = env->NewObject(
+        symbols->debugValue, symbols->debugValueConstructor, static_cast<jint>(kind), data, function, thread, typeNameBytes, descriptionBytes
+    );
+    env->DeleteLocalRef(typeNameBytes);
+    env->DeleteLocalRef(descriptionBytes);
+    return result;
+}
+
+jobject newNativeDebugVariable(JNIEnv* env, std::string_view name, jobject value)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    jbyteArray nameBytes = newByteArray(env, name);
+    if (nameBytes == nullptr)
+        return nullptr;
+    jobject result = env->NewObject(symbols->debugVariable, symbols->debugVariableConstructor, nameBytes, value);
+    env->DeleteLocalRef(nameBytes);
+    return result;
+}
+
+jobject newNativeDebugFrame(JNIEnv* env, const lua_Debug& frame, jobject function, bool customExecution, bool inCustomExecution)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+    jbyteArray source = newByteArray(env, debugText(frame.source));
+    jbyteArray shortSource = newByteArray(env, debugText(frame.short_src));
+    jbyteArray what = newByteArray(env, debugText(frame.what));
+    jbyteArray functionName = newByteArray(env, debugText(frame.name));
+    if (source == nullptr || shortSource == nullptr || what == nullptr || functionName == nullptr)
+    {
+        if (source != nullptr)
+            env->DeleteLocalRef(source);
+        if (shortSource != nullptr)
+            env->DeleteLocalRef(shortSource);
+        if (what != nullptr)
+            env->DeleteLocalRef(what);
+        if (functionName != nullptr)
+            env->DeleteLocalRef(functionName);
+        return nullptr;
+    }
+    jobject result = env->NewObject(
+        symbols->debugFrame,
+        symbols->debugFrameConstructor,
+        source,
+        shortSource,
+        what,
+        functionName,
+        static_cast<jint>(frame.linedefined),
+        static_cast<jint>(frame.currentline),
+        static_cast<jint>(frame.protoid),
+        static_cast<jint>(frame.bytecodeid),
+        static_cast<jint>(frame.nupvals),
+        static_cast<jint>(frame.nparams),
+        static_cast<jboolean>(frame.isvararg != 0),
+        static_cast<jboolean>(customExecution),
+        static_cast<jboolean>(inCustomExecution),
+        function
+    );
+    env->DeleteLocalRef(source);
+    env->DeleteLocalRef(shortSource);
+    env->DeleteLocalRef(what);
+    env->DeleteLocalRef(functionName);
+    return result;
+}
+
+/**
+ * Reads one value for the debugger. Data values travel as the usual value types; a function or a
+ * coroutine becomes a handle, and a value the data boundary cannot represent (a table with a
+ * metatable, userdata) becomes an opaque reference instead of failing the read.
+ */
+jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State* state, int index, ValueCodecContext& context, size_t depth)
+{
+    const int absolute = lua_absindex(state, index);
+    const int type = lua_type(state, absolute);
+    if (type == LUA_TFUNCTION)
+    {
+        lua_pushvalue(state, absolute);
+        jobject function = newDebugFunctionFromTop(env, instance, state);
+        lua_pop(state, 1);
+        if (function == nullptr)
+            return nullptr;
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_FUNCTION, nullptr, function, nullptr, {}, {});
+        env->DeleteLocalRef(function);
+        return result;
+    }
+    if (type == LUA_TTHREAD)
+    {
+        lua_State* thread = lua_tothread(state, absolute);
+        jobject record = newNativeDebugThread(
+            env, instance.debugState.threadId(thread), lua_status(thread), debugPausedIndex(instance, thread), lua_stackdepth(thread)
+        );
+        if (record == nullptr)
+            return nullptr;
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_THREAD, nullptr, nullptr, record, {}, {});
+        env->DeleteLocalRef(record);
+        return result;
+    }
+    if (type == LUA_TTABLE && lua_getmetatable(state, absolute))
+    {
+        lua_pop(state, 1);
+        return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table with a metatable");
+    }
+    if (type == LUA_TTABLE || type == LUA_TNIL || type == LUA_TBOOLEAN || type == LUA_TNUMBER || type == LUA_TSTRING || type == LUA_TBUFFER ||
+        type == LUA_TVECTOR)
+    {
+        jobject data = convertValue(env, state, absolute, context, depth);
+        if (data == nullptr && type == LUA_TTABLE && !env->ExceptionCheck())
+        {
+            context.error.clear();
+            context.limitExceeded = false;
+            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table is not representable as data");
+        }
+        if (data == nullptr)
+            return nullptr;
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {});
+        env->DeleteLocalRef(data);
+        return result;
+    }
+    return newNativeDebugValue(
+        env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, lua_typename(state, type), "value kind has no host representation"
+    );
+}
+
+jobjectArray debugThreadsImpl(JNIEnv* env, jlong handle)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return nullptr;
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return nullptr;
+
+    std::vector<jlong> ids;
+    ids.reserve(instance->debugState.threads.size());
+    for (const auto& entry : instance->debugState.threads)
+        ids.push_back(entry.first);
+    std::sort(ids.begin(), ids.end());
+
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(ids.size()), symbols->debugThread, nullptr);
+    if (result == nullptr)
+        return nullptr;
+    for (size_t index = 0; index < ids.size(); ++index)
+    {
+        lua_State* thread = instance->debugState.threads.find(ids[index])->second;
+        jobject record = newNativeDebugThread(env, ids[index], lua_status(thread), debugPausedIndex(*instance, thread), lua_stackdepth(thread));
+        if (record == nullptr)
+        {
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+        env->SetObjectArrayElement(result, static_cast<jsize>(index), record);
+        env->DeleteLocalRef(record);
+        if (env->ExceptionCheck())
+        {
+            env->DeleteLocalRef(result);
+            return nullptr;
+        }
+    }
+    return result;
+}
+
+jint debugStackDepthImpl(JNIEnv* env, jlong handle, jlong threadId)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return -1;
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return -1;
+    return static_cast<jint>(lua_stackdepth(thread));
+}
+
+/**
+ * A read the debugger performs while the VM holds a paused frame.
+ *
+ * The inspection APIs find the current instruction by subtracting one instruction from `savedpc`,
+ * the convention the VM establishes for debug callbacks. A thread in break state keeps `savedpc`
+ * on the instruction that is about to run instead, so the read has to happen inside an inspection
+ * hook: `lua_callhook` advances `savedpc` for the duration of the call and restores it afterwards.
+ */
+struct PausedRead
+{
+    void (*run)(lua_State* state, void* data) = nullptr;
+    void* data = nullptr;
+};
+
+template<typename Body>
+struct PausedReadBody
+{
+    static void call(lua_State* state, void* data)
+    {
+        (*static_cast<Body*>(data))(state);
+    }
+};
+
+inline void pausedReadHook(lua_State* state, lua_Debug* debug)
+{
+    auto* read = static_cast<PausedRead*>(debug->userdata);
+    read->run(state, read->data);
+}
+
+template<typename Body>
+void runAtPausedFrame(lua_State* thread, Body body)
+{
+    if (lua_status(thread) != LUA_BREAK)
+    {
+        body(thread);
+        return;
+    }
+
+    PausedRead read{&PausedReadBody<Body>::call, &body};
+    lua_callhook(thread, pausedReadHook, &read);
+}
+
+jobject debugFrameInfoImpl(JNIEnv* env, jlong handle, jlong threadId, jint level)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return nullptr;
+    if (level < 0)
+    {
+        throwNativeException(env, "Debugger frame level must not be negative");
+        return nullptr;
+    }
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return nullptr;
+
+    jobject result = nullptr;
+    runAtPausedFrame(
+        thread,
+        [&](lua_State* state)
+        {
+            const int top = lua_gettop(state);
+            lua_Debug frame{};
+            if (lua_getinfo(state, level, "nsluafp", &frame) == 0)
+            {
+                lua_settop(state, top);
+                return;
+            }
+            jobject function = newDebugFunctionFromTop(env, *instance, state);
+            const bool customExecution = lua_hascustomexecution(state, level) != 0;
+            const bool inCustomExecution = lua_incustomexecution(state, level) != 0;
+            lua_settop(state, top);
+            if (function != nullptr)
+            {
+                result = newNativeDebugFrame(env, frame, function, customExecution, inCustomExecution);
+                env->DeleteLocalRef(function);
+            }
+        }
+    );
+    return env->ExceptionCheck() ? nullptr : result;
+}
+
+jobject debugVariableImpl(JNIEnv* env, jlong handle, jlong threadId, jint level, jint index, bool argument)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return nullptr;
+    if (level < 0 || index <= 0)
+    {
+        throwNativeException(env, "Debugger frame level and variable index must not be negative");
+        return nullptr;
+    }
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return nullptr;
+
+    jobject result = nullptr;
+    runAtPausedFrame(
+        thread,
+        [&](lua_State* state)
+        {
+            const int top = lua_gettop(state);
+            std::string name;
+            if (argument)
+            {
+                if (const char* localName = lua_getlocal(state, level, index); localName != nullptr)
+                    name = localName;
+                lua_settop(state, top);
+                if (lua_getargument(state, level, index) == 0)
+                {
+                    lua_settop(state, top);
+                    return;
+                }
+            }
+            else
+            {
+                const char* localName = lua_getlocal(state, level, index);
+                if (localName == nullptr)
+                {
+                    lua_settop(state, top);
+                    return;
+                }
+                name = localName;
+            }
+
+            ValueCodecContext context;
+            jobject value = convertDebugValue(env, *instance, state, -1, context, 0);
+            lua_settop(state, top);
+            if (value == nullptr)
+            {
+                if (!env->ExceptionCheck())
+                    throwNativeException(env, context.error.empty() ? "Failed to decode the debugger value" : context.error);
+                return;
+            }
+            result = newNativeDebugVariable(env, name, value);
+            env->DeleteLocalRef(value);
+        }
+    );
+    return env->ExceptionCheck() ? nullptr : result;
+}
+
+jboolean debugSetLocalImpl(JNIEnv* env, jlong handle, jlong threadId, jint level, jint index, jobject value)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return JNI_FALSE;
+    if (level < 0 || index <= 0)
+    {
+        throwNativeException(env, "Debugger frame level and variable index must not be negative");
+        return JNI_FALSE;
+    }
+    if (value == nullptr)
+    {
+        throwNativeException(env, "A debugger variable value must not be null");
+        return JNI_FALSE;
+    }
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return JNI_FALSE;
+
+    jboolean result = JNI_FALSE;
+    runAtPausedFrame(
+        thread,
+        [&](lua_State* state)
+        {
+            const int top = lua_gettop(state);
+            ValueCodecContext context;
+            if (!pushNativeValue(env, state, value, context, 0))
+            {
+                lua_settop(state, top);
+                if (!env->ExceptionCheck())
+                    throwNativeException(env, context.error.empty() ? "Failed to decode the debugger value" : context.error);
+                return;
+            }
+            result = lua_setlocal(state, level, index) == nullptr ? JNI_FALSE : JNI_TRUE;
+            lua_settop(state, top);
+        }
+    );
+    return result;
+}
+
+jobject debugUpvalueImpl(JNIEnv* env, jlong handle, jlong functionHandle, jint index)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return nullptr;
+    if (index <= 0)
+    {
+        throwNativeException(env, "Debugger upvalue index must be positive");
+        return nullptr;
+    }
+    const auto function = instance->debugState.functionRefs.find(functionHandle);
+    if (function == instance->debugState.functionRefs.end())
+    {
+        throwNativeException(env, "Debugger function handle is no longer valid");
+        return nullptr;
+    }
+
+    lua_State* thread = instance->thread;
+    const int top = lua_gettop(thread);
+    lua_getref(thread, function->second);
+    const char* name = lua_getupvalue(thread, -1, index);
+    if (name == nullptr)
+    {
+        lua_settop(thread, top);
+        return nullptr;
+    }
+    ValueCodecContext context;
+    jobject value = convertDebugValue(env, *instance, thread, -1, context, 0);
+    lua_settop(thread, top);
+    if (value == nullptr)
+    {
+        if (!env->ExceptionCheck())
+            throwNativeException(env, context.error.empty() ? "Failed to read a debugger value" : context.error);
+        return nullptr;
+    }
+    jobject result = newNativeDebugVariable(env, name, value);
+    env->DeleteLocalRef(value);
+    return result;
+}
+
+jboolean debugSetUpvalueImpl(JNIEnv* env, jlong handle, jlong functionHandle, jint index, jobject value)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return JNI_FALSE;
+    if (index <= 0)
+    {
+        throwNativeException(env, "Debugger upvalue index must be positive");
+        return JNI_FALSE;
+    }
+    if (value == nullptr)
+    {
+        throwNativeException(env, "A debugger upvalue value must not be null");
+        return JNI_FALSE;
+    }
+    const auto function = instance->debugState.functionRefs.find(functionHandle);
+    if (function == instance->debugState.functionRefs.end())
+    {
+        throwNativeException(env, "Debugger function handle is no longer valid");
+        return JNI_FALSE;
+    }
+
+    lua_State* thread = instance->thread;
+    const int top = lua_gettop(thread);
+    lua_getref(thread, function->second);
+    ValueCodecContext context;
+    if (!pushNativeValue(env, thread, value, context, 0))
+    {
+        lua_settop(thread, top);
+        if (!env->ExceptionCheck())
+            throwNativeException(env, context.error.empty() ? "Failed to decode the debugger value" : context.error);
+        return JNI_FALSE;
+    }
+    const char* name = lua_setupvalue(thread, -2, index);
+    lua_settop(thread, top);
+    return name == nullptr ? JNI_FALSE : JNI_TRUE;
+}
+
+jbyteArray debugTraceImpl(JNIEnv* env, jlong handle, jlong threadId)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return nullptr;
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return nullptr;
+
+    std::string trace;
+    runAtPausedFrame(
+        thread,
+        [&](lua_State* state)
+        {
+            const char* text = lua_debugtrace(state);
+            if (text != nullptr)
+                trace.assign(text);
+        }
+    );
+    return newByteArray(env, trace);
+}
+
+jint debugBreakpointImpl(JNIEnv* env, jlong handle, jlong functionHandle, jint line, jboolean enabled)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return -1;
+    if (line <= 0)
+    {
+        throwNativeException(env, "Breakpoint line must be positive");
+        return -1;
+    }
+    const auto function = instance->debugState.functionRefs.find(functionHandle);
+    if (function == instance->debugState.functionRefs.end())
+    {
+        throwNativeException(env, "Debugger function handle is no longer valid");
+        return -1;
+    }
+
+    lua_State* thread = instance->thread;
+    const int top = lua_gettop(thread);
+    lua_getref(thread, function->second);
+    if (!lua_isfunction(thread, -1) || lua_iscfunction(thread, -1))
+    {
+        lua_settop(thread, top);
+        throwNativeException(env, "A function breakpoint requires a Luau function");
+        return -1;
+    }
+    const int resolved = lua_breakpoint(thread, -1, line, enabled != 0);
+    lua_settop(thread, top);
+    return static_cast<jint>(resolved);
+}
+
+void debugSingleStepImpl(JNIEnv* env, jlong handle, jlong threadId, jboolean enabled)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return;
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return;
+    lua_singlestep(thread, enabled != 0);
+    if (enabled != 0)
+        instance->debugState.singleStepThreads.insert(thread);
+    else
+        instance->debugState.singleStepThreads.erase(thread);
+}
+
+struct DebugHookCall
+{
+    JNIEnv* env = nullptr;
+    jobject dispatch = nullptr;
+};
+
+void javaDebugHook(lua_State*, lua_Debug* debug)
+{
+    auto* call = debug == nullptr ? nullptr : static_cast<DebugHookCall*>(debug->userdata);
+    if (call == nullptr || call->env == nullptr || call->dispatch == nullptr)
+        return;
+    const JniSymbols* symbols = jniSymbols(call->env);
+    if (symbols == nullptr || symbols->runnableRun == nullptr)
+        return;
+    call->env->CallVoidMethod(call->dispatch, symbols->runnableRun);
+}
+
+void debugCallHookImpl(JNIEnv* env, jlong handle, jlong threadId, jobject dispatch)
+{
+    NativeScriptInstance* instance = requireDebugInstance(env, handle, true);
+    if (instance == nullptr)
+        return;
+    if (dispatch == nullptr)
+    {
+        throwNativeException(env, "A debug hook callback must not be null");
+        return;
+    }
+    lua_State* thread = requireDebugThread(env, *instance, threadId);
+    if (thread == nullptr)
+        return;
+    const int status = lua_status(thread);
+    if (status != LUA_BREAK && status != LUA_YIELD)
+    {
+        throwNativeException(env, "A debug hook can only run on a suspended thread");
+        return;
+    }
+    DebugHookCall call{env, dispatch};
+    lua_callhook(thread, javaDebugHook, &call);
+}
+
 } // namespace
 } // namespace leawind::luau
 
@@ -4884,6 +5756,7 @@ extern "C"
             instance->stepStartLine = instance->pauseSnapshot->line;
             instance->stepStartDepth = instance->pauseSnapshot->stackDepth;
         }
+        instance->releaseDebugFunctions();
         instance->paused = false;
         instance->pauseSnapshot.reset();
         instance->skipBreakpointOnce = resumeFromBreakpoint;
@@ -5303,6 +6176,7 @@ extern "C"
         delete reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
     }
 
+
     JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_gc(JNIEnv* env, jclass, jlong handle, jint operation, jint data)
     {
         using namespace leawind::luau;
@@ -5413,5 +6287,223 @@ extern "C"
         activeCompileCallbacks->ownedStrings.push_back(std::move(value));
         const std::string& owned = activeCompileCallbacks->ownedStrings.back();
         luau_set_compile_constant_string(constant, owned.data(), owned.size());
+    }
+
+    JNIEXPORT jobjectArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugThreads(JNIEnv* env, jclass, jlong handle)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobjectArray>(
+            env,
+            [&]()
+            {
+                return debugThreadsImpl(env, handle);
+            }
+        );
+    }
+
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugStackDepth(JNIEnv* env, jclass, jlong handle, jlong threadId)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return debugStackDepthImpl(env, handle, threadId);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return -1;
+    }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugFrameInfo(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return debugFrameInfoImpl(env, handle, threadId, level);
+            }
+        );
+    }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugLocal(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return debugVariableImpl(env, handle, threadId, level, index, false);
+            }
+        );
+    }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugArgument(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return debugVariableImpl(env, handle, threadId, level, index, true);
+            }
+        );
+    }
+
+    JNIEXPORT jboolean JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSetLocal(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong threadId,
+        jint level,
+        jint index,
+        jobject value
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return debugSetLocalImpl(env, handle, threadId, level, index, value);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return JNI_FALSE;
+    }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugUpvalue(JNIEnv* env, jclass, jlong handle, jlong functionHandle, jint index)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return debugUpvalueImpl(env, handle, functionHandle, index);
+            }
+        );
+    }
+
+    JNIEXPORT jboolean JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSetUpvalue(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong functionHandle,
+        jint index,
+        jobject value
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return debugSetUpvalueImpl(env, handle, functionHandle, index, value);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return JNI_FALSE;
+    }
+
+    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugTrace(JNIEnv* env, jclass, jlong handle, jlong threadId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jbyteArray>(
+            env,
+            [&]()
+            {
+                return debugTraceImpl(env, handle, threadId);
+            }
+        );
+    }
+
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugBreakpoint(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong functionHandle,
+        jint line,
+        jboolean enabled
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return debugBreakpointImpl(env, handle, functionHandle, line, enabled);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return -1;
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSingleStep(JNIEnv* env, jclass, jlong handle, jlong threadId, jboolean enabled)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            debugSingleStepImpl(env, handle, threadId, enabled);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugCallHook(JNIEnv* env, jclass, jlong handle, jlong threadId, jobject dispatch)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            debugCallHookImpl(env, handle, threadId, dispatch);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
     }
 }

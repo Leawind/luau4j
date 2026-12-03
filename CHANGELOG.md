@@ -20,6 +20,8 @@ Changes:
 - A global can be a host table, so scripts call the host functions it holds and use the methods and operators its metatable defines, while the table itself stays read-only.
 - A host function may report a failure as a Luau value, so a script catches a structured failure such as a table through `pcall` rather than a message about it.
   A failure whose value has no representation at the boundary reports its message instead.
+- A paused program can be inspected through its debugger: the coroutines it created, the call frames of each coroutine, locals and arguments with read and write access, closure upvalues, a formatted stack trace, a breakpoint placed on a closure, raw single-step mode and a hook that runs on a suspended coroutine.
+  A handle read from one pause stops working when execution continues.
 
 ## 0.2.0
 

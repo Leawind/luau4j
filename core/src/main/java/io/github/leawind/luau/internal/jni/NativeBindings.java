@@ -139,4 +139,34 @@ public final class NativeBindings {
       long constantHandle, double x, double y, double z, double w);
 
   public static native void setCompileConstantString(long constantHandle, byte[] valueUtf8);
+
+  public static native NativeDebugThread[] debugThreads(long handle);
+
+  public static native int debugStackDepth(long handle, long threadId);
+
+  public static native NativeDebugFrame debugFrameInfo(long handle, long threadId, int level);
+
+  public static native NativeDebugVariable debugLocal(
+      long handle, long threadId, int level, int index);
+
+  public static native NativeDebugVariable debugArgument(
+      long handle, long threadId, int level, int index);
+
+  public static native boolean debugSetLocal(
+      long handle, long threadId, int level, int index, NativeValue value);
+
+  public static native NativeDebugVariable debugUpvalue(
+      long handle, long functionHandle, int index);
+
+  public static native boolean debugSetUpvalue(
+      long handle, long functionHandle, int index, NativeValue value);
+
+  public static native byte[] debugTrace(long handle, long threadId);
+
+  public static native int debugBreakpoint(
+      long handle, long functionHandle, int line, boolean enabled);
+
+  public static native void debugSingleStep(long handle, long threadId, boolean enabled);
+
+  public static native void debugCallHook(long handle, long threadId, Runnable dispatch);
 }
