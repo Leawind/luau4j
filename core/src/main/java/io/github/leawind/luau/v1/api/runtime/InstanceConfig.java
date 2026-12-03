@@ -1,25 +1,39 @@
 package io.github.leawind.luau.v1.api.runtime;
 
+import io.github.leawind.luau.internal.validation.GlobalNames;
+import io.github.leawind.luau.v1.api.value.LuauValue;
+import java.util.Map;
+import java.util.Objects;
+
 /**
  * Configuration fixed for the lifetime of one isolated Luau VM.
  *
  * <p>The limit bounds the VM's own heap: an allocation that would exceed it fails the invocation
  * with {@link ExecutionResult.LimitExceeded.Kind#MEMORY}.
  *
+ * <p>Every global in {@code globals} is pushed into a fresh VM while it is created, and the sandbox
+ * freezes the global table afterwards, so a script reads them by name and the table that holds them
+ * is read-only. Each instance receives its own copy of the configured values, so no two instances
+ * share script state, and {@code reset()} builds the VM again from the same configuration.
+ *
+ * <p>A global can be configured only when the host contract the program was compiled with declares
+ * it; a name the contract does not declare is rejected instead of being pushed into the VM.
+ *
  * @param maxMemoryBytes the hard heap limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
  *     #MAX_MEMORY_BYTES}
+ * @param globals the values the VM exposes as globals, keyed by the name scripts use
  */
-public record InstanceConfig(long maxMemoryBytes) {
+public record InstanceConfig(long maxMemoryBytes, Map<String, LuauValue> globals) {
   /** The smallest heap limit a VM accepts: 16 MiB. */
   public static final long MIN_MEMORY_BYTES = 16L * 1024 * 1024;
 
   /** The largest heap limit a VM accepts: 1 GiB. */
   public static final long MAX_MEMORY_BYTES = 1024L * 1024 * 1024;
 
-  /** The default configuration: a 64 MiB VM heap limit. */
-  public static final InstanceConfig DEFAULT = new InstanceConfig(64L * 1024 * 1024);
+  /** The default configuration: a 64 MiB VM heap limit and no globals. */
+  public static final InstanceConfig DEFAULT = new InstanceConfig(64L * 1024 * 1024, Map.of());
 
-  /** Rejects a heap limit outside the supported range. */
+  /** Rejects a heap limit outside the supported range and globals the VM cannot expose. */
   public InstanceConfig {
     if (maxMemoryBytes < MIN_MEMORY_BYTES || maxMemoryBytes > MAX_MEMORY_BYTES) {
       throw new IllegalArgumentException(
@@ -29,5 +43,20 @@ public record InstanceConfig(long maxMemoryBytes) {
               + MAX_MEMORY_BYTES
               + " bytes");
     }
+    Objects.requireNonNull(globals, "globals");
+    for (Map.Entry<String, LuauValue> entry : globals.entrySet()) {
+      GlobalNames.requireValid(entry.getKey());
+      Objects.requireNonNull(entry.getValue(), "global value");
+    }
+    globals = Map.copyOf(globals);
+  }
+
+  /**
+   * Configures a VM heap limit and no globals.
+   *
+   * @param maxMemoryBytes the hard heap limit in bytes
+   */
+  public InstanceConfig(long maxMemoryBytes) {
+    this(maxMemoryBytes, Map.of());
   }
 }

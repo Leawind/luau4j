@@ -6,6 +6,9 @@
  * may call at run time. Each VM receives its own export set, so state cannot leak between VMs
  * through a module.
  *
+ * <p>A host contract also declares the types of the globals a program may read; each VM supplies
+ * the values, so the same program can run against different host state.
+ *
  * <p>Calls into Java carry values that follow the boundary's transfer rules, and per-invocation
  * state travels beside them instead of through Luau values. A host function may report an expected
  * failure to the script, and any other throwable stays on the Java side.

@@ -54,18 +54,24 @@ var compilation = LuauRuntime.compile("main", """
 
     return {
         add = function(value: number): number
-            total += value
+            total += value + api.version
             return total
         end,
     }
-    """);
+    """, HostContract.of(Map.of("api", "{ version: number }")));
+
+var config = new InstanceConfig(64L << 20, Map.of("api", new LuauTable(Map.of("version", new LuauNumber(1)))));
 
 try (var chunk = compilation.chunk().orElseThrow();
-     var instance = chunk.createInstance()) {
+     var instance = chunk.createInstance(config)) {
     instance.initialize();
     var result = instance.invokeExport("add", List.of(new LuauNumber(2)));
 }
 ```
+
+The configuration carries the heap limit and the globals every VM of the instance starts with.
+A global needs its type declared in the `HostContract` the program is compiled with; `InstanceConfig` then supplies the value.
+The script reads it by name, and the sandbox freezes the global table that holds it.
 
 The root module must return a table. `initialize()` runs its top-level code once and keeps that table.
 `invokeExport(name, arguments)` then calls a function from it.

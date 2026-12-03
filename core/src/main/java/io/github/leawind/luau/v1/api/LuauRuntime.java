@@ -8,9 +8,9 @@ import io.github.leawind.luau.internal.loader.RuntimeProperties;
 import io.github.leawind.luau.internal.validation.ModuleNames;
 import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
 import io.github.leawind.luau.v1.api.compile.CompilationResult;
+import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,9 +19,9 @@ import java.util.TreeMap;
 /**
  * Entry point for compiling and executing sandboxed Luau code.
  *
- * <p>The runtime holds no state: compilation is a pure function of its sources, and every {@link
- * ScriptInstance} owns its own VM. There is nothing to configure, so there is no instance to
- * obtain.
+ * <p>The runtime holds no state: compilation is a pure function of its sources and the host
+ * contract, and every {@link ScriptInstance} owns its own VM. There is nothing to configure, so
+ * there is no runtime instance to obtain.
  *
  * <p>The native library is loaded and verified on first use. A platform this build does not bundle,
  * and a library that fails size or digest verification, fail the call with an unchecked exception
@@ -90,7 +90,7 @@ public final class LuauRuntime {
    * @throws NullPointerException if an argument, a key or a value is null
    */
   public static CompilationResult compile(String rootModuleName, Map<String, String> sources) {
-    return compile(rootModuleName, sources, List.of());
+    return compile(rootModuleName, sources, HostContract.of());
   }
 
   /**
@@ -113,9 +113,35 @@ public final class LuauRuntime {
    */
   public static CompilationResult compile(
       String rootModuleName, Map<String, String> sources, List<HostModule> hostModules) {
+    Objects.requireNonNull(hostModules, "hostModules");
+    return compile(
+        rootModuleName, sources, HostContract.of(hostModules.toArray(HostModule[]::new)));
+  }
+
+  /**
+   * Compiles source modules against an explicit host contract.
+   *
+   * <p>The contract contributes both the host modules the program may require and the types of the
+   * globals it may read. Those globals are supplied per VM through an {@link
+   * io.github.leawind.luau.v1.api.runtime.InstanceConfig}, and a VM rejects a global the contract
+   * does not declare.
+   *
+   * @param rootModuleName the module the program starts from
+   * @param sources the source text of every source module, keyed by its logical name
+   * @param contract the host modules and global types the program compiles against
+   * @return the compilation result
+   * @throws IllegalArgumentException if a name is not a valid logical module name, the source set
+   *     is empty, source and host modules together exceed 64, a single source or host declaration
+   *     exceeds 1 MiB, the sources together exceed 4 MiB, a host module name is duplicated, a host
+   *     and a source module share a name, or the root module is not a key of {@code sources}
+   * @throws NullPointerException if an argument, a key, a value or a module is null
+   */
+  public static CompilationResult compile(
+      String rootModuleName, Map<String, String> sources, HostContract contract) {
     ModuleNames.requireValid(rootModuleName);
     Objects.requireNonNull(sources, "sources");
-    Objects.requireNonNull(hostModules, "hostModules");
+    Objects.requireNonNull(contract, "contract");
+    List<HostModule> hostModules = contract.modules();
     if (sources.isEmpty()) {
       throw new IllegalArgumentException("At least one source module is required");
     }
@@ -198,9 +224,32 @@ public final class LuauRuntime {
       ++index;
     }
 
+    byte[][] hostModuleNamesUtf8 = new byte[sortedHostModules.size()][];
+    index = 0;
+    for (String hostModuleName : sortedHostModules.keySet()) {
+      hostModuleNamesUtf8[index] = hostModuleName.getBytes(StandardCharsets.UTF_8);
+      ++index;
+    }
+
+    Map<String, String> globalTypes = contract.globalTypes();
+    byte[][] globalNamesUtf8 = new byte[globalTypes.size()][];
+    byte[][] globalTypeExprsUtf8 = new byte[globalTypes.size()][];
+    index = 0;
+    for (Map.Entry<String, String> entry : globalTypes.entrySet()) {
+      globalNamesUtf8[index] = entry.getKey().getBytes(StandardCharsets.UTF_8);
+      globalTypeExprsUtf8[index] = entry.getValue().getBytes(StandardCharsets.UTF_8);
+      ++index;
+    }
+
     try {
       var nativeDiagnostics =
-          NativeBindings.typecheckModules(rootNameUtf8, typecheckNamesUtf8, typecheckSourcesUtf8);
+          NativeBindings.typecheckModules(
+              rootNameUtf8,
+              typecheckNamesUtf8,
+              typecheckSourcesUtf8,
+              hostModuleNamesUtf8,
+              globalNamesUtf8,
+              globalTypeExprsUtf8);
       if (nativeDiagnostics.length > 0) {
         return CompilationResult.failure(NativeResultDecoder.decodeDiagnostics(nativeDiagnostics));
       }
@@ -216,11 +265,7 @@ public final class LuauRuntime {
         }
       }
       return CompilationResult.success(
-          new CompiledChunk(
-              rootModuleName,
-              moduleNamesUtf8,
-              bytecodes,
-              new ArrayList<>(sortedHostModules.values())));
+          new CompiledChunk(rootModuleName, moduleNamesUtf8, bytecodes, contract));
     } catch (NativeLuauException exception) {
       return CompilationResult.failure(
           List.of(CompilationDiagnostic.compileError(rootModuleName, exception.getMessage())));
