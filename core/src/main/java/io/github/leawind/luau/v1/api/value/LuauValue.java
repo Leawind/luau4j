@@ -1,14 +1,16 @@
 package io.github.leawind.luau.v1.api.value;
 
 /**
- * A value that is safe to transfer across the Java/Luau boundary.
+ * A data value that crosses the Java/Luau boundary in both directions.
  *
- * <p>Only these types cross the boundary: {@code nil}, booleans, numbers, vectors, strings,
+ * <p>These types cross the boundary both ways: {@code nil}, booleans, numbers, strings, vectors,
  * buffers, ordered sequences and string-keyed tables. Two values are equal exactly when their
  * contents are equal.
  *
- * <p>Every type in the set is data. A table may also carry behaviour in the other direction, which
- * {@link LuauMember} describes; a function never becomes a {@code LuauValue}.
+ * <p>Behaviour reaches a script from the host only: host functions, host tables that carry methods
+ * and metatables, and the globals an instance is configured with. {@link LuauMember} names what a
+ * host table may hold; a function never becomes a {@code LuauValue}, and a value that carries a
+ * metatable cannot be handed back by a script.
  *
  * <p>A transfer is bounded: at most 32 levels of nesting, 10,000 nodes, 512 KiB per string, 1 MiB
  * per buffer and 1 MiB in total. A value that breaks those bounds cannot cross the boundary, and
