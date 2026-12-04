@@ -102,9 +102,14 @@ struct DebugStackFrame
     int line = 0;
 };
 
+constexpr int PAUSE_REASON_BREAKPOINT = 0;
+constexpr int PAUSE_REASON_REQUESTED = 1;
+constexpr int PAUSE_REASON_STEP = 2;
+constexpr int PAUSE_REASON_HOST_INTERRUPT = 3;
+
 struct PauseSnapshot
 {
-    int reason = 0;
+    int reason = PAUSE_REASON_BREAKPOINT;
     std::string moduleName;
     int line = 0;
     size_t stackDepth = 0;
@@ -183,7 +188,9 @@ struct ExecutionContext
     std::chrono::steady_clock::time_point deadline;
     int exceededLimit = EXECUTION_COMPLETED;
     int lastStatus = EXECUTION_COMPLETED;
-    bool hostInterrupt = false;
+    // A host interrupt whose safepoint could not be broken at. Luau refuses lua_break across a
+    // C-call boundary, so the break is deferred to the next safepoint instead of becoming an error.
+    bool hostInterruptPending = false;
 };
 
 bool pauseForDebugger(lua_State* state, int reason);
@@ -726,20 +733,27 @@ struct NativeScriptInstance
 
 void executionInterrupt(lua_State* state, int gcState)
 {
-    if (hostInterrupt(state, gcState))
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+        return;
+    ExecutionContext& context = instance->context;
+    // Upstream calls this hook at every safepoint, including the collector's. Counting at the entry
+    // is therefore the one observable quantity: how many times the VM reached a safepoint.
+    ++context.interruptChecks;
+
+    const bool interrupted = context.hostInterruptPending || hostInterrupt(state, gcState);
+    if (interrupted)
     {
-        lua_break(state);
+        // A host interrupt ends the resume at a break, which upstream reports as LUA_BREAK. A break
+        // is only legal outside a C-call boundary and only a script safepoint can name a source
+        // position, so a safepoint that cannot break keeps the request for the next one.
+        const bool canBreak = gcState < 0 && lua_isyieldable(state);
+        context.hostInterruptPending = !canBreak || !pauseForDebugger(state, PAUSE_REASON_HOST_INTERRUPT);
         return;
     }
 
     if (gcState >= 0)
         return;
-
-    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    if (instance == nullptr)
-        return;
-    ExecutionContext& context = instance->context;
-    ++context.interruptChecks;
 
     // Once a hard limit is reached, keep the interrupt installed. A Lua error can be caught by
     // pcall/xpcall and execution would continue without any further safepoint checks; LUA_BREAK
@@ -758,7 +772,7 @@ void executionInterrupt(lua_State* state, int gcState)
         context.exceededLimit = EXECUTION_TERMINATED;
     else if (context.pauseRequested.exchange(false))
     {
-        if (lua_isyieldable(state) && pauseForDebugger(state, 1))
+        if (lua_isyieldable(state) && pauseForDebugger(state, PAUSE_REASON_REQUESTED))
             return;
         context.pauseRequested.store(true);
         return;
@@ -1798,14 +1812,22 @@ bool pauseForDebugger(lua_State* state, int reason)
     instance->pauseSnapshot = std::move(snapshot);
     appendDebugStackFrames(*instance, state);
     PauseSnapshot& captured = *instance->pauseSnapshot;
-    if (captured.line == 0)
+    if (captured.line == 0 && reason != PAUSE_REASON_HOST_INTERRUPT)
     {
         // Luau refused no pause: it could not name the location. Keep the request pending instead of
         // dropping it silently, which is what upstream's unconditional lua_break would do.
         instance->pauseSnapshot.reset();
-        if (reason == 1)
+        if (reason == PAUSE_REASON_REQUESTED)
             instance->context.pauseRequested.store(true);
         return false;
+    }
+    if (captured.line == 0)
+    {
+        // A host interrupt suspends the resume wherever the safepoint sits, even when no Luau frame
+        // carries a line. The break itself is the location, which is what the native frame line -1
+        // reports.
+        captured.moduleName = instance->rootModuleName;
+        captured.line = -1;
     }
 
     instance->paused = true;
@@ -1825,7 +1847,7 @@ void debuggerBreak(lua_State* state, lua_Debug* debug)
     if (instance->skipBreakpointOnce)
         instance->skipBreakpointOnce = false;
     else
-        pauseForDebugger(state, 0);
+        pauseForDebugger(state, PAUSE_REASON_BREAKPOINT);
     hostDebugBreak(state, debug == nullptr ? -1 : debug->currentline);
 }
 
@@ -1838,7 +1860,7 @@ void debuggerStep(lua_State* state, lua_Debug* debug)
     {
         // A thread the host put into single-step mode pauses on every instruction it runs.
         if (instance->debugState.singleStepThreads.find(state) != instance->debugState.singleStepThreads.end())
-            pauseForDebugger(state, 2);
+            pauseForDebugger(state, PAUSE_REASON_STEP);
     }
     else
     {
@@ -1868,7 +1890,7 @@ void stepDebugger(lua_State* state, NativeScriptInstance& instance)
     }
 
     if (shouldPause)
-        pauseForDebugger(state, 2);
+        pauseForDebugger(state, PAUSE_REASON_STEP);
 }
 
 void debuggerInterrupt(lua_State* state, lua_Debug* debug)
@@ -2090,8 +2112,6 @@ struct ValueCodecContext
     // A host function that keeps the tables it receives declares it, so every table it is given
     // crosses as a reference instead of a copy.
     bool forceTableReferences = false;
-    // An error value is data, so it explains itself instead of naming a reference the host cannot use.
-    bool errorValue = false;
     // One reference per table of this conversion, so a table that appears twice is one handle.
     std::unordered_map<const void*, int64_t> tableReferences;
     // The VM a push is filling, and the tables already pushed into it by identity.
@@ -3160,11 +3180,13 @@ jobject newNativeErrorValue(JNIEnv* env, jobject value, jbyteArray typeName)
  */
 jobject decodeErrorValue(JNIEnv* env, lua_State* thread)
 {
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(thread));
     ValueCodecContext context;
-    // An error value is data: a function, a thread, a userdata or a table that carries a metatable
-    // has no place in it, so the host receives the Luau type name instead of a value it cannot use.
-    context.allowReferences = false;
-    context.errorValue = true;
+    // An error value crosses the boundary the way any other value does: a table that carries a
+    // metatable and a closure arrive as the handle the VM holds, so the host receives the very
+    // value the script raised. A one-shot execution hands out no handle that could outlive it, and
+    // then such a value explains itself by its Luau type instead.
+    context.allowReferences = instance == nullptr ? false : instance->allowReferences;
     jobject value = convertValue(env, thread, -1, context, 0);
     if (value != nullptr)
     {
@@ -3247,13 +3269,16 @@ void prepareExecution(
     context.maxHostCalls = maxHostCalls;
     context.hostOutputBytes = 0;
     context.maxHostOutputBytes = maxHostOutputBytes;
+    // The peak belongs to the invocation, not to the VM's lifetime: an invocation starts at the
+    // level the last one left, and its peak is the highest level it reached from there.
+    context.peakMemory = context.currentMemory;
     context.elapsedNanos = 0;
     context.maxRuntimeNanos = maxRuntimeNanos;
     context.exceededLimit = EXECUTION_COMPLETED;
     context.lastStatus = EXECUTION_COMPLETED;
     context.pauseRequested.store(false);
     context.terminateRequested.store(false);
-    context.hostInterrupt = false;
+    context.hostInterruptPending = false;
 }
 
 void startExecutionSegment(lua_State* thread, ExecutionContext& context)
@@ -3279,23 +3304,22 @@ void finishExecutionSegment(lua_State* thread, ExecutionContext& context)
         context.exceededLimit = EXECUTION_RUNTIME_LIMIT;
 }
 
-std::string executionFailureMessage(lua_State* thread, int status)
+/**
+ * The message for an invocation the runtime ended itself.
+ *
+ * <p>Only the outcomes the runtime produces by breaking the resume have no error object: a spent
+ * runtime or safepoint budget and a debugger termination. Every other failure carries the value
+ * Luau raised, and its text is read from that value instead.
+ */
+std::string executionFailureMessage(int status)
 {
     if (status == EXECUTION_RUNTIME_LIMIT)
         return "Luau execution exceeded its maximum runtime";
     if (status == EXECUTION_INTERRUPT_LIMIT)
         return "Luau execution exceeded its interrupt-check budget";
-    if (status == EXECUTION_MEMORY_LIMIT)
-        return "Luau execution exceeded its VM memory limit";
-    if (status == EXECUTION_VALUE_LIMIT)
-        return "Luau execution exceeded its value-codec budget";
-    if (status == EXECUTION_HOST_CALL_LIMIT)
-        return "Luau execution exceeded its host-call budget";
-    if (status == EXECUTION_HOST_OUTPUT_LIMIT)
-        return "Luau execution exceeded its host-output budget";
     if (status == EXECUTION_TERMINATED)
         return "Luau execution was terminated by a debugger request";
-    return luaError(thread);
+    return "Luau execution failed";
 }
 
 /** Whether the invocation is currently suspended by a script yield across the host boundary. */
@@ -3321,21 +3345,16 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
-    if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED && context.hostInterrupt)
-    {
-        context.lastStatus = EXECUTION_RUNTIME_FAILED;
-        jobject result = newNativeExecutionResult(
-            env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau execution was interrupted by the host callbacks", context.elapsedNanos, context
-        );
-        settleFailedExecution(instance);
-        return result;
-    }
-
     if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED)
     {
+        // LUA_BREAK is one upstream outcome: the resume stopped at a break. Why it stopped is the
+        // pause snapshot's reason, which a breakpoint, a step, a requested pause and a host callback
+        // interrupt all record, so the host learns the distinction from the pause it resumes.
         context.lastStatus = EXECUTION_PAUSED;
         if (!instance.pauseSnapshot.has_value())
         {
+            // Every lua_break the interpreter obeys is preceded by a snapshot; a break without one
+            // means the native boundary is in a state it cannot describe, not a Luau outcome.
             context.lastStatus = EXECUTION_RUNTIME_FAILED;
             jobject result =
                 newNativeExecutionResult(env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau paused without debugger state", context.elapsedNanos, context);
@@ -3381,20 +3400,19 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
     }
     if (executionStatus != LUA_OK || context.exceededLimit != EXECUTION_COMPLETED)
     {
-        int status = EXECUTION_RUNTIME_FAILED;
-        if (context.exceededLimit != EXECUTION_COMPLETED)
-            status = context.exceededLimit;
-        else if (executionStatus == LUA_ERRMEM)
-            status = EXECUTION_MEMORY_LIMIT;
+        const int status = context.exceededLimit != EXECUTION_COMPLETED ? context.exceededLimit : EXECUTION_RUNTIME_FAILED;
         context.lastStatus = status;
-        // Luau leaves the value it raised at the top of the thread stack, except when a yield ended
-        // the resume and when a reached limit is reported as the limit instead of as that value.
-        jobject errorValue = status == EXECUTION_RUNTIME_FAILED && executionStatus != LUA_YIELD ? decodeErrorValue(env, thread) : nullptr;
+        // Luau leaves the value it raised at the top of the thread stack for every error status; a
+        // yield, a break and a resume that settled normally leave no error object there. A reached
+        // limit travels as an ordinary Luau error when the runtime raised it with luaL_error (the
+        // host-call, output and value-codec budgets) and as a break when it had to stop the resume
+        // itself (the runtime and safepoint budgets, a debugger termination).
+        const bool raisedValue = executionStatus != LUA_OK && executionStatus != LUA_YIELD && executionStatus != LUA_BREAK;
+        jobject errorValue = raisedValue ? decodeErrorValue(env, thread) : nullptr;
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
-        jobject result = newNativeExecutionResult(
-            env, status, nullptr, executionFailureMessage(thread, status), context.elapsedNanos, context, nullptr, errorValue
-        );
+        const std::string message = raisedValue ? luaError(thread) : executionFailureMessage(status);
+        jobject result = newNativeExecutionResult(env, status, nullptr, message, context.elapsedNanos, context, nullptr, errorValue);
         if (errorValue != nullptr)
             env->DeleteLocalRef(errorValue);
         settleFailedExecution(instance);
@@ -3518,8 +3536,12 @@ jobject executeChunk(
     const int loadStatus = luau_load(thread, chunk.c_str(), bytecode.data(), bytecode.size(), 0);
     if (loadStatus != LUA_OK)
     {
-        context.lastStatus = loadStatus == LUA_ERRMEM ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
-        jobject errorValue = context.lastStatus == EXECUTION_RUNTIME_FAILED ? decodeErrorValue(env, thread) : nullptr;
+        // A bare LUA_ERRMEM is an upstream error status even though its value is the fixed
+        // "not enough memory" string; the VM memory limit is only the outcome when this runtime's
+        // own allocator refused the block.
+        const bool limited = context.exceededLimit == EXECUTION_MEMORY_LIMIT;
+        context.lastStatus = limited ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
+        jobject errorValue = decodeErrorValue(env, thread);
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         jobject result =
@@ -4051,13 +4073,10 @@ bool hostInterrupt(lua_State* state, int gcState)
         env->CallStaticBooleanMethod(symbols->dispatcher, symbols->interrupt, instance->hostCallbacks, static_cast<jint>(gcState));
     if (env->ExceptionCheck())
     {
-        // A hook that failed cannot decline to stop the script, so the failure reads as a break.
+        // A hook that failed cannot decline to stop the script, so the failure reads as an interrupt.
         env->ExceptionClear();
-        instance->context.hostInterrupt = true;
         return true;
     }
-    if (interrupted == JNI_TRUE)
-        instance->context.hostInterrupt = true;
     return interrupted == JNI_TRUE;
 }
 
@@ -5611,10 +5630,16 @@ extern "C"
             return nullptr;
         if (!instance->valid())
         {
-            instance->context.exceededLimit = EXECUTION_MEMORY_LIMIT;
-            return newNativeExecutionResult(
-                env, EXECUTION_MEMORY_LIMIT, nullptr, "Failed to create a Luau VM for the compiled program", 0, instance->context
-            );
+            if (instance->context.exceededLimit != EXECUTION_MEMORY_LIMIT)
+            {
+                throwNativeException(
+                    env, instance->creationError.empty() ? "Failed to create a Luau VM for the compiled program" : instance->creationError
+                );
+                return nullptr;
+            }
+            // lua_newstate returns no state and no error object when the allocator refuses; the
+            // upstream failure is the fixed "not enough memory" text.
+            return newNativeExecutionResult(env, EXECUTION_MEMORY_LIMIT, nullptr, "not enough memory", 0, instance->context);
         }
         // This VM is closed the moment the call returns, so a handle it produced could never be used.
         instance->allowReferences = false;

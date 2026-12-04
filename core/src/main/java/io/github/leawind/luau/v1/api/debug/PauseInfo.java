@@ -39,6 +39,8 @@ public record PauseInfo(
     /** A pause was requested through the debugger. */
     REQUESTED,
     /** A debugger step completed. */
-    STEP
+    STEP,
+    /** A host callback interrupted the resume at a safepoint. */
+    HOST_INTERRUPT
   }
 }
