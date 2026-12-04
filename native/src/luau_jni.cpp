@@ -275,6 +275,13 @@ void stepDebugger(lua_State* state, NativeScriptInstance& instance);
 void debuggerInterrupt(lua_State* state, lua_Debug* debug);
 bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::string_view moduleName);
 bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error);
+bool applyLibraryExtensions(
+    NativeScriptInstance& instance,
+    JNIEnv* env,
+    jobjectArray libraryNamesUtf8,
+    jobjectArray memberNamesUtf8,
+    jobjectArray values
+);
 bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject table, std::string& error);
 bool pushHostFunction(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject function);
 bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject metatable, std::string& error);
@@ -358,6 +365,10 @@ struct NativeScriptInstance
     std::unordered_set<std::string> loadingModules;
     std::unordered_map<std::string, std::unordered_set<int>> breakpoints;
     int arrayMetadataRef = -1;
+    // The tables the host handed to this VM, so the runtime recognizes them by where they came from
+    // instead of by their readonly flag. Weak keys keep the record for saved host tables without
+    // retaining collected ones.
+    int hostTableMarkRef = -1;
     JavaVM* javaVm = nullptr;
     jobject hostRegistry = nullptr;
     jobject hostCallbacks = nullptr;
@@ -366,6 +377,8 @@ struct NativeScriptInstance
     // rather than a Luau outcome: a script error, a reached limit or a debugger termination leaves
     // the VM fully usable.
     bool faulted = false;
+    bool sandboxed = true;
+    bool hostTablesReadonly = true;
     bool initialized = false;
     bool paused = false;
     bool skipBreakpointOnce = false;
@@ -399,11 +412,20 @@ struct NativeScriptInstance
         jobjectArray globalValues,
         size_t maxMemory,
         jobject hostCallbacks,
-        uint32_t libraryMask
+        uint32_t libraryMask,
+        bool sandboxed,
+        bool hostTablesReadonly,
+        bool requireGlobal,
+        jobject requireLoader,
+        jobjectArray extensionLibraryNamesUtf8,
+        jobjectArray extensionKeysUtf8,
+        jobjectArray extensionValues
     )
         : globalState(nullptr)
         , rootModuleName(std::move(rootModuleName))
         , moduleBytecodes(std::move(moduleBytecodes))
+        , sandboxed(sandboxed)
+        , hostTablesReadonly(hostTablesReadonly)
     {
         if (env->GetJavaVM(&javaVm) != JNI_OK)
             return;
@@ -422,11 +444,6 @@ struct NativeScriptInstance
         if (globalState == nullptr)
             return;
 
-        openSelectedLibraries(globalState.get(), libraryMask);
-        lua_pushcclosurek(globalState.get(), requireSourceModule, "require", 0, continueSourceModule);
-        lua_setglobal(globalState.get(), "require");
-        lua_setthreaddata(globalState.get(), this);
-
         // Java arrays are Lua tables, so their distinction from ordinary tables has to live beside
         // the VM. Weak keys keep the metadata for saved arrays without retaining collected tables.
         lua_newtable(globalState.get());
@@ -438,12 +455,43 @@ struct NativeScriptInstance
         arrayMetadataRef = lua_ref(globalState.get(), -1);
         lua_pop(globalState.get(), 1);
 
+        createHostTableMark(globalState.get());
+        hostTableMarkRef = lua_ref(globalState.get(), -1);
+        lua_pop(globalState.get(), 1);
+
+        openSelectedLibraries(globalState.get(), libraryMask);
+        if (!applyLibraryExtensions(*this, env, extensionLibraryNamesUtf8, extensionKeysUtf8, extensionValues))
+            return;
+        if (requireGlobal)
+        {
+            if (requireLoader != nullptr)
+            {
+                if (!pushHostFunction(globalState.get(), this, env, requireLoader))
+                {
+                    if (!env->ExceptionCheck())
+                        creationError = "Host module loader could not be pushed";
+                    return;
+                }
+            }
+            else
+                lua_pushcclosurek(globalState.get(), requireSourceModule, "require", 0, continueSourceModule);
+            lua_setglobal(globalState.get(), "require");
+        }
+        lua_setthreaddata(globalState.get(), this);
+
         // Host globals are pushed before the sandbox freezes the global table, so a script reads them
         // from a table it cannot modify; writing the same name only shadows it in its own thread.
         if (!pushGlobals(env, globalNamesUtf8, globalValues))
             return;
 
-        luaL_sandbox(globalState.get());
+        if (sandboxed)
+        {
+            luaL_sandbox(globalState.get());
+            // The sandbox freezes every table the global table holds, host globals included, which
+            // is what a host that asked for mutable host tables has to be released from.
+            if (!hostTablesReadonly)
+                releaseHostTablesReadonly();
+        }
         lua_Callbacks* callbacks = lua_callbacks(globalState.get());
         callbacks->userdata = &context;
         callbacks->userthread = inheritScriptThread;
@@ -464,12 +512,80 @@ struct NativeScriptInstance
         thread = lua_newthread(globalState.get());
         if (thread != nullptr)
         {
-            luaL_sandboxthread(thread);
+            if (sandboxed)
+                luaL_sandboxthread(thread);
             lua_setthreaddata(thread, this);
         }
     }
 
     bool pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8, jobjectArray globalValues);
+
+    /** Pushes the weak-keyed table that records the tables the host pushed into this VM. */
+    void createHostTableMark(lua_State* state)
+    {
+        lua_newtable(state);
+        lua_newtable(state);
+        lua_pushliteral(state, "__mode");
+        lua_pushliteral(state, "k");
+        lua_rawset(state, -3);
+        lua_setmetatable(state, -2);
+    }
+
+    /**
+     * Clears the readonly flag of every table the host pushed before the sandbox froze the global
+     * table. The tables are referenced first so that a collection during the traversal cannot change
+     * the set being walked.
+     */
+    void releaseHostTablesReadonly()
+    {
+        if (hostTableMarkRef == LUA_REFNIL)
+            return;
+        std::vector<int> references;
+        lua_getref(globalState.get(), hostTableMarkRef);
+        const int markIndex = lua_absindex(globalState.get(), -1);
+        lua_pushnil(globalState.get());
+        while (lua_next(globalState.get(), markIndex) != 0)
+        {
+            // lua_ref leaves its value in place, so the key copy and the value both come off before
+            // the next step expects the key at the top.
+            lua_pushvalue(globalState.get(), -2);
+            references.push_back(lua_ref(globalState.get(), -1));
+            lua_pop(globalState.get(), 2);
+        }
+        lua_pop(globalState.get(), 1);
+        for (int reference : references)
+        {
+            lua_getref(globalState.get(), reference);
+            lua_setreadonly(globalState.get(), -1, false);
+            lua_pop(globalState.get(), 1);
+            lua_unref(globalState.get(), reference);
+        }
+    }
+
+    void rememberHostTable(lua_State* owner, int index)
+    {
+        if (hostTableMarkRef == LUA_REFNIL)
+            return;
+        const int absoluteIndex = lua_absindex(owner, index);
+        lua_getref(owner, hostTableMarkRef);
+        lua_pushvalue(owner, absoluteIndex);
+        lua_pushboolean(owner, 1);
+        lua_rawset(owner, -3);
+        lua_pop(owner, 1);
+    }
+
+    bool isHostTable(lua_State* owner, int index) const
+    {
+        if (hostTableMarkRef == LUA_REFNIL)
+            return false;
+        const int absoluteIndex = lua_absindex(owner, index);
+        lua_getref(owner, hostTableMarkRef);
+        lua_pushvalue(owner, absoluteIndex);
+        lua_rawget(owner, -2);
+        const bool marked = lua_toboolean(owner, -1) != 0;
+        lua_pop(owner, 2);
+        return marked;
+    }
 
     void rememberArray(lua_State* owner, int index, size_t length)
     {
@@ -1885,7 +2001,8 @@ int requireSourceModule(lua_State* state)
     lua_State* globalState = lua_mainthread(state);
     lua_State* moduleThread = lua_newthread(globalState);
     lua_xmove(globalState, state, 1);
-    luaL_sandboxthread(moduleThread);
+    if (instance->sandboxed)
+        luaL_sandboxthread(moduleThread);
     lua_setthreaddata(moduleThread, instance);
 
     const int loadStatus = luau_load(moduleThread, moduleName.c_str(), module->second.data(), module->second.size(), 0);
@@ -2027,12 +2144,15 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
 jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth)
 {
     const int tableIndex = lua_absindex(state, index);
+    auto* tableInstance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
     if (lua_getmetatable(state, tableIndex))
     {
         lua_pop(state, 1);
-        // A host table reaches a host call as the data it holds: it is read-only, so its fields are
-        // host-owned, and its metatable stays on the Luau side.
-        if (!context.hostArguments || !lua_getreadonly(state, tableIndex))
+        // A host table reaches a host call as the data it holds, because the host owns what is in
+        // it; a script table keeps its metatable on the Luau side. Where a table came from is
+        // recorded when the host pushes it, not read from its readonly flag, which a host may turn
+        // off.
+        if (!context.hostArguments || tableInstance == nullptr || !tableInstance->isHostTable(state, tableIndex))
         {
             context.fail("Luau tables with metatables cannot cross the value boundary");
             return nullptr;
@@ -2367,7 +2487,10 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
         const int tableIndex = lua_absindex(state, -1);
         auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
         if (instance != nullptr)
+        {
             instance->rememberArray(state, tableIndex, static_cast<size_t>(count));
+            instance->rememberHostTable(state, tableIndex);
+        }
         for (jsize index = 0; index < count; ++index)
         {
             jobject element = env->GetObjectArrayElement(elements, index);
@@ -2472,7 +2595,9 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
                 return context.fail(error.empty() ? "Host table metatable could not be pushed" : error);
             lua_setmetatable(state, tableIndex);
         }
-        lua_setreadonly(state, tableIndex, true);
+        tableInstance->rememberHostTable(state, tableIndex);
+        if (tableInstance->hostTablesReadonly)
+            lua_setreadonly(state, tableIndex, true);
         return true;
     }
     default:
@@ -2787,7 +2912,10 @@ bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env
         }
         env->DeleteLocalRef(iterator);
         if (instance != nullptr)
+        {
             instance->rememberArray(state, tableIndex, elementCount);
+            instance->rememberHostTable(state, tableIndex);
+        }
         return true;
     }
     if (env->IsInstanceOf(value, symbols->luauTable))
@@ -2957,7 +3085,102 @@ bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env
         env->DeleteLocalRef(metatableOptional);
     }
 
-    lua_setreadonly(state, tableIndex, true);
+    instance->rememberHostTable(state, tableIndex);
+    if (instance->hostTablesReadonly)
+        lua_setreadonly(state, tableIndex, true);
+    return true;
+}
+
+/**
+ * Pushes the host's standard library extensions into the library tables, before the sandbox freezes
+ * them. The three arrays describe each member in step: the library it belongs to, its name in that
+ * library and its value.
+ */
+bool applyLibraryExtensions(
+    NativeScriptInstance& instance,
+    JNIEnv* env,
+    jobjectArray libraryNamesUtf8,
+    jobjectArray memberNamesUtf8,
+    jobjectArray values
+)
+{
+    if (libraryNamesUtf8 == nullptr && memberNamesUtf8 == nullptr && values == nullptr)
+        return true;
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+        return false;
+    if (libraryNamesUtf8 == nullptr || memberNamesUtf8 == nullptr || values == nullptr)
+    {
+        instance.creationError = "Native library extension arrays must all be present";
+        return false;
+    }
+    const jsize count = env->GetArrayLength(libraryNamesUtf8);
+    if (env->ExceptionCheck())
+        return false;
+    if (env->GetArrayLength(memberNamesUtf8) != count || env->GetArrayLength(values) != count)
+    {
+        instance.creationError = "Native library extension array lengths must match";
+        return false;
+    }
+
+    for (jsize index = 0; index < count; ++index)
+    {
+        auto libraryBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(libraryNamesUtf8, index));
+        auto memberBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(memberNamesUtf8, index));
+        jobject value = env->GetObjectArrayElement(values, index);
+        if (env->ExceptionCheck() || libraryBytes == nullptr || memberBytes == nullptr || value == nullptr)
+        {
+            if (libraryBytes != nullptr)
+                env->DeleteLocalRef(libraryBytes);
+            if (memberBytes != nullptr)
+                env->DeleteLocalRef(memberBytes);
+            if (value != nullptr)
+                env->DeleteLocalRef(value);
+            if (!env->ExceptionCheck())
+                instance.creationError = "Native library extension entries must not be null";
+            return false;
+        }
+
+        const std::string libraryName = getUtf8Bytes(env, libraryBytes);
+        const std::string memberName = getUtf8Bytes(env, memberBytes);
+        env->DeleteLocalRef(libraryBytes);
+        env->DeleteLocalRef(memberBytes);
+        if (env->ExceptionCheck())
+        {
+            env->DeleteLocalRef(value);
+            return false;
+        }
+
+        lua_getglobal(instance.globalState.get(), libraryName.c_str());
+        if (!lua_istable(instance.globalState.get(), -1))
+        {
+            lua_pop(instance.globalState.get(), 1);
+            env->DeleteLocalRef(value);
+            instance.creationError = "Native library extension targets a closed library: " + libraryName;
+            return false;
+        }
+        const int libraryIndex = lua_absindex(instance.globalState.get(), -1);
+        std::string error;
+        bool pushed = false;
+        if (env->IsInstanceOf(value, symbols->hostFunction))
+            pushed = pushHostFunction(instance.globalState.get(), &instance, env, value);
+        else if (env->IsInstanceOf(value, symbols->luauTable))
+            pushed = pushHostTable(instance.globalState.get(), &instance, env, value, error);
+        else
+            pushed = pushHostValue(instance.globalState.get(), &instance, env, value, error);
+        env->DeleteLocalRef(value);
+        if (!pushed)
+        {
+            lua_pop(instance.globalState.get(), 1);
+            if (!env->ExceptionCheck())
+                instance.creationError = error.empty() ? "Failed to push a library extension" : error;
+            return false;
+        }
+        lua_pushlstring(instance.globalState.get(), memberName.data(), memberName.size());
+        lua_insert(instance.globalState.get(), -2);
+        lua_settable(instance.globalState.get(), libraryIndex);
+        lua_pop(instance.globalState.get(), 1);
+    }
     return true;
 }
 
@@ -5384,7 +5607,14 @@ extern "C"
             nullptr,
             static_cast<size_t>(maxMemoryBytes),
             nullptr,
-            static_cast<uint32_t>(libraryMask)
+            static_cast<uint32_t>(libraryMask),
+            /* sandboxed */ true,
+            /* hostTablesReadonly */ true,
+            /* requireGlobal */ true,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr
         );
         if (env->ExceptionCheck())
             return nullptr;
@@ -5426,7 +5656,14 @@ extern "C"
         jobjectArray globalValues,
         jlong maxMemoryBytes,
         jobject hostCallbacks,
-        jint libraryMask
+        jint libraryMask,
+        jboolean sandboxed,
+        jboolean hostTablesReadonly,
+        jboolean requireGlobal,
+        jobject requireLoader,
+        jobjectArray extensionLibraryNamesUtf8,
+        jobjectArray extensionKeysUtf8,
+        jobjectArray extensionValues
     )
     {
         using namespace leawind::luau;
@@ -5466,7 +5703,14 @@ extern "C"
             globalValues,
             static_cast<size_t>(maxMemoryBytes),
             hostCallbacks,
-            static_cast<uint32_t>(libraryMask)
+            static_cast<uint32_t>(libraryMask),
+            sandboxed != JNI_FALSE,
+            hostTablesReadonly != JNI_FALSE,
+            requireGlobal != JNI_FALSE,
+            requireLoader,
+            extensionLibraryNamesUtf8,
+            extensionKeysUtf8,
+            extensionValues
         );
         if (env->ExceptionCheck())
             return 0;
@@ -5797,7 +6041,8 @@ extern "C"
                 throwNativeException(env, "Failed to create a breakpoint resolution thread");
                 return -1;
             }
-            luaL_sandboxthread(scratch);
+            if (instance->sandboxed)
+                luaL_sandboxthread(scratch);
             lua_setthreaddata(scratch, instance);
             const int loadStatus = luau_load(scratch, moduleName.c_str(), module->second.data(), module->second.size(), 0);
             if (loadStatus == LUA_OK)
@@ -6350,7 +6595,14 @@ extern "C"
         jobjectArray globalValues,
         jlong maxMemoryBytes,
         jobject hostCallbacks,
-        jint libraryMask
+        jint libraryMask,
+        jboolean sandboxed,
+        jboolean hostTablesReadonly,
+        jboolean requireGlobal,
+        jobject requireLoader,
+        jobjectArray extensionLibraryNamesUtf8,
+        jobjectArray extensionKeysUtf8,
+        jobjectArray extensionValues
     )
     {
         using namespace leawind::luau;
@@ -6366,7 +6618,14 @@ extern "C"
                 globalValues,
                 maxMemoryBytes,
                 hostCallbacks,
-                libraryMask
+                libraryMask,
+                sandboxed,
+                hostTablesReadonly,
+                requireGlobal,
+                requireLoader,
+                extensionLibraryNamesUtf8,
+                extensionKeysUtf8,
+                extensionValues
             );
         }
         catch (const std::exception& exception)

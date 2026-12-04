@@ -1,6 +1,7 @@
 package io.github.leawind.luau.v1.api.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,6 +12,7 @@ import io.github.leawind.luau.v1.api.value.LuauNumber;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -98,6 +100,116 @@ class InstanceConfigTest {
         () -> InstanceConfig.builder().global(" ", new LuauNumber(1)).build());
     assertThrows(
         NullPointerException.class, () -> InstanceConfig.builder().global(null, new LuauNumber(1)));
+  }
+
+  @Test
+  void policyDefaultsKeepTheSandboxAndTheReadOnlyBoundary() {
+    InstanceConfig config = InstanceConfig.builder().build();
+
+    assertTrue(config.sandboxed());
+    assertTrue(config.hostTablesReadonly());
+    assertTrue(config.requireGlobal());
+    assertEquals(Optional.empty(), config.requireLoader());
+    assertEquals(Map.of(), config.libraryExtensions());
+  }
+
+  @Test
+  void policySettersReplaceTheirComponent() {
+    HostFunction loader = (context, arguments) -> List.of();
+    InstanceConfig config =
+        InstanceConfig.builder()
+            .sandboxed(false)
+            .hostTablesReadonly(false)
+            .requireLoader(loader)
+            .libraryExtension(StandardLibrary.STRING, "trim", loader)
+            .build();
+
+    assertFalse(config.sandboxed());
+    assertFalse(config.hostTablesReadonly());
+    assertTrue(config.requireGlobal());
+    assertSame(loader, config.requireLoader().orElseThrow());
+    assertEquals(Set.of(StandardLibrary.STRING), config.libraryExtensions().keySet());
+  }
+
+  @Test
+  void aHostLoaderNeedsTheRequireGlobal() {
+    HostFunction loader = (context, arguments) -> List.of();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> InstanceConfig.builder().requireLoader(loader).requireGlobal(false).build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new InstanceConfig(
+                MEMORY,
+                Map.of(),
+                HostCallbacks.EMPTY,
+                StandardLibrary.ALL,
+                Map.of(),
+                true,
+                true,
+                false,
+                Optional.of(loader)));
+  }
+
+  @Test
+  void aLibraryExtensionNeedsALibraryTheVmOpens() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            InstanceConfig.builder()
+                .libraries(Set.of(StandardLibrary.BASE))
+                .libraryExtension(StandardLibrary.STRING, "trim", new LuauNumber(1))
+                .build());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            InstanceConfig.builder()
+                .libraryExtension(StandardLibrary.BASE, "trim", new LuauNumber(1))
+                .build());
+  }
+
+  @Test
+  void libraryExtensionsAreCopiedAndValidated() {
+    var members = new HashMap<String, LuauMember>();
+    members.put("trim", new LuauNumber(1));
+    var extensions = new HashMap<StandardLibrary, Map<String, LuauMember>>();
+    extensions.put(StandardLibrary.STRING, members);
+
+    InstanceConfig config = InstanceConfig.builder().libraryExtensions(extensions).build();
+    members.put("extra", new LuauNumber(2));
+
+    assertEquals(Set.of("trim"), config.libraryExtensions().get(StandardLibrary.STRING).keySet());
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            config.libraryExtensions().get(StandardLibrary.STRING).put("other", new LuauNumber(3)));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            InstanceConfig.builder()
+                .libraryExtension(StandardLibrary.STRING, "bad\uD800", new LuauNumber(1))
+                .build());
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            InstanceConfig.builder()
+                .libraryExtension(StandardLibrary.STRING, "trim", null)
+                .build());
+  }
+
+  @Test
+  void libraryExtensionsReplaceMembersOfTheSameName() {
+    InstanceConfig config =
+        InstanceConfig.builder()
+            .libraryExtension(StandardLibrary.STRING, "trim", new LuauNumber(1))
+            .libraryExtension(StandardLibrary.STRING, "trim", new LuauNumber(2))
+            .build();
+
+    assertEquals(
+        new LuauNumber(2), config.libraryExtensions().get(StandardLibrary.STRING).get("trim"));
   }
 
   @Test

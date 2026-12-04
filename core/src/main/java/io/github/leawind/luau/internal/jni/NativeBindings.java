@@ -4,6 +4,7 @@ import io.github.leawind.luau.internal.loader.NativeLibraryLoader;
 import io.github.leawind.luau.v1.api.compile.LibraryMemberConstantCallback;
 import io.github.leawind.luau.v1.api.compile.LibraryMemberTypeCallback;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
+import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 
@@ -79,7 +80,14 @@ public final class NativeBindings {
       LuauMember[] globalValues,
       long maxMemoryBytes,
       HostCallbacks hostCallbacks,
-      int libraryMask);
+      int libraryMask,
+      boolean sandboxed,
+      boolean hostTablesReadonly,
+      boolean requireGlobal,
+      HostFunction requireLoader,
+      byte[][] libraryExtensionNamesUtf8,
+      byte[][] libraryExtensionKeysUtf8,
+      LuauMember[] libraryExtensionValues);
 
   public static native NativeExecutionResult executeInstance(
       long handle,
