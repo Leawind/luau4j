@@ -147,6 +147,24 @@ public final class NativeBindings {
 
   public static native NativeValue referenceEntries(long handle, long referenceId);
 
+  /**
+   * Reads one global of the instance thread, the upstream {@code lua_getglobal}.
+   *
+   * @param handle the instance handle
+   * @param nameUtf8 the global name
+   * @return the value the global holds, {@code nil} when it holds none
+   */
+  public static native NativeValue getGlobal(long handle, byte[] nameUtf8);
+
+  /**
+   * Writes one global of the instance thread, the upstream {@code lua_setglobal}.
+   *
+   * @param handle the instance handle
+   * @param nameUtf8 the global name
+   * @param value the value to store
+   */
+  public static native void setGlobal(long handle, byte[] nameUtf8, NativeValue value);
+
   public static native int setBreakpoint(
       long handle, byte[] moduleNameUtf8, int line, boolean enabled);
 
@@ -229,4 +247,13 @@ public final class NativeBindings {
   public static native void debugCallHook(long handle, long threadId, Runnable dispatch);
 
   public static native NativeFunctionCoverage[] coverage(long handle, byte[] moduleNameUtf8);
+
+  /**
+   * Walks the coverage of one closure handle.
+   *
+   * @param handle the instance handle
+   * @param referenceId the reference slot of the closure
+   * @return the functions the upstream {@code lua_getcoverage} walk reaches
+   */
+  public static native NativeFunctionCoverage[] coverageReference(long handle, long referenceId);
 }

@@ -6339,6 +6339,106 @@ extern "C"
         }
         return result;
     }
+    /**
+     * The thread state a global read or write runs on.
+     *
+     * <p>The instance thread carries the environment the root chunk runs in, so a name the script
+     * wrote and a name the host writes are the same slot. A suspended invocation keeps its frames on
+     * that thread, so only an idle instance can serve the call.
+     */
+    lua_State* globalState(NativeScriptInstance* instance, JNIEnv* env)
+    {
+        if (instance->thread == nullptr || instance->activeOperation != ActiveOperation::None || instance->paused ||
+            lua_status(instance->thread) == LUA_YIELD)
+        {
+            throwNativeException(env, "A Luau global can be read or written only while the instance is idle");
+            return nullptr;
+        }
+        return instance->thread;
+    }
+
+    /** Reads one global with the upstream lua_getglobal. */
+    jobject getGlobalImpl(JNIEnv* env, jlong handle, jbyteArray nameUtf8)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a global in its current state");
+            return nullptr;
+        }
+        if (nameUtf8 == nullptr)
+        {
+            throwNativeException(env, "Native global name must not be null");
+            return nullptr;
+        }
+        const std::string name = getUtf8Bytes(env, nameUtf8);
+        if (env->ExceptionCheck())
+            return nullptr;
+        if (name.find('\0') != std::string::npos)
+        {
+            throwNativeException(env, "Native global name must not contain NUL");
+            return nullptr;
+        }
+        lua_State* state = globalState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+
+        lua_getglobal(state, name.c_str());
+        ValueCodecContext context;
+        context.allowReferences = instance->allowReferences;
+        jobject value = convertValue(env, state, -1, context, 0);
+        lua_pop(state, 1);
+        if (value == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            throwNativeException(env, context.error.empty() ? "Failed to encode a Luau global" : context.error);
+            return nullptr;
+        }
+        return value;
+    }
+
+    /** Writes one global with the upstream lua_setglobal. */
+    void setGlobalImpl(JNIEnv* env, jlong handle, jbyteArray nameUtf8, jobject value)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot write a global in its current state");
+            return;
+        }
+        if (nameUtf8 == nullptr || value == nullptr)
+        {
+            throwNativeException(env, "A native global name and value must not be null");
+            return;
+        }
+        const std::string name = getUtf8Bytes(env, nameUtf8);
+        if (env->ExceptionCheck())
+            return;
+        if (name.find('\0') != std::string::npos)
+        {
+            throwNativeException(env, "Native global name must not contain NUL");
+            return;
+        }
+        lua_State* state = globalState(instance, env);
+        if (state == nullptr)
+            return;
+
+        ValueCodecContext context;
+        if (!pushNativeValue(env, state, value, context, 0))
+        {
+            if (env->ExceptionCheck())
+                return;
+            throwNativeException(env, context.error.empty() ? "Failed to push a Luau global" : context.error);
+            return;
+        }
+        lua_setglobal(state, name.c_str());
+    }
+
     } // namespace leawind::luau
 
     /**
@@ -6579,6 +6679,8 @@ extern "C"
         return result;
     }
 
+    jobjectArray collectCoverageOfTop(JNIEnv* env, lua_State* thread, int top);
+
     jobjectArray coverageImpl(JNIEnv* env, jlong handle, jbyteArray moduleNameUtf8)
     {
         using namespace leawind::luau;
@@ -6610,6 +6712,20 @@ extern "C"
             throwNativeException(env, "Retained module root is not a Luau function");
             return nullptr;
         }
+        jobjectArray result = collectCoverageOfTop(env, thread, top);
+        lua_settop(thread, top);
+        return result;
+    }
+
+    /**
+     * Walks the coverage of the function at the top of the stack with lua_getcoverage, which is the
+     * upstream call: it takes the function index the host holds a value for and reports every proto
+     * reachable from it.
+     */
+    jobjectArray collectCoverageOfTop(JNIEnv* env, lua_State* thread, int top)
+    {
+        using namespace leawind::luau;
+
         CoverageWalk walk;
         try
         {
@@ -6627,13 +6743,42 @@ extern "C"
             throwNativeException(env, "Unknown native Luau failure");
             return nullptr;
         }
-        lua_settop(thread, top);
         if (walk.stopped)
         {
+            lua_settop(thread, top);
             throwNativeException(env, "Failed to collect Luau coverage");
             return nullptr;
         }
         return newCoverageArray(env, walk);
+    }
+
+    /** Walks the coverage of one closure handle the host holds. */
+    jobjectArray coverageReferenceImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || instance->thread == nullptr)
+        {
+            throwNativeException(env, "Script instance cannot report coverage in its current state");
+            return nullptr;
+        }
+        lua_State* thread = instance->thread;
+        const int top = lua_gettop(thread);
+        if (!instance->pushReference(thread, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        if (!lua_isfunction(thread, -1))
+        {
+            lua_settop(thread, top);
+            throwNativeException(env, "A coverage handle must name a Luau function");
+            return nullptr;
+        }
+        jobjectArray result = collectCoverageOfTop(env, thread, top);
+        lua_settop(thread, top);
+        return result;
     }
 
     jint debugAtBreakpointImpl(JNIEnv* env, jlong handle, jlong threadId)
@@ -7353,6 +7498,39 @@ extern "C"
         );
     }
 
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_getGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return getGlobalImpl(env, handle, nameUtf8);
+            }
+        );
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8, jobject value)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            setGlobalImpl(env, handle, nameUtf8, value);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+    }
+
 
     JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setBreakpoint(
         JNIEnv* env,
@@ -7847,6 +8025,19 @@ extern "C"
             [&]()
             {
                 return coverageImpl(env, handle, moduleNameUtf8);
+            }
+        );
+    }
+
+    JNIEXPORT jobjectArray JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_coverageReference(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobjectArray>(
+            env,
+            [&]()
+            {
+                return coverageReferenceImpl(env, handle, referenceId);
             }
         );
     }
