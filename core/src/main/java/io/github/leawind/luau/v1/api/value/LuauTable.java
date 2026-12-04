@@ -15,8 +15,13 @@ import java.util.Optional;
  * metatable, which gives its instances methods and operators. The metatable is a host table itself
  * and carries no metatable of its own; one metatable may be shared by any number of tables.
  *
- * <p>A host table reaches the script read-only. The script reads its fields and calls its members;
- * assigning to a field raises an error, and a host table runs no {@code __newindex} metamethod.
+ * <p>A host table reaches the script read-only unless the {@link
+ * io.github.leawind.luau.v1.api.runtime.InstanceConfig} asks for mutable host tables. A read-only
+ * host table answers a read of a missing key through {@code __index} and raises an error for an
+ * assignment to a key it already holds; an assignment to a key it does not hold runs the
+ * metatable's {@code __newindex}, which therefore sees host tables like this one as its operand. A
+ * mutable host table accepts the assignment into the copy the VM holds, and the Java object behind
+ * it never changes.
  *
  * <p>The VM honours the metamethods a metatable defines for reading a missing field ({@code
  * __index}), arithmetic ({@code __add}, {@code __sub}, {@code __mul}, {@code __div}, {@code

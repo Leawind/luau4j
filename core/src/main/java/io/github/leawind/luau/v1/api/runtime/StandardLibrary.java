@@ -10,8 +10,9 @@ import java.util.Set;
  *
  * <p>An instance opens the libraries its {@link InstanceConfig} selects, in the same order and with
  * the same effect as upstream {@code luaL_openlibs} opens all of them. The selection therefore
- * controls which libraries a script can reach; the sandbox still freezes every table that was
- * opened, so a closed library is absent rather than writable.
+ * controls which libraries a script can reach. A sandboxed VM freezes every table it opened, so a
+ * closed library is absent rather than writable; an unsandboxed VM leaves the opened tables
+ * writable.
  *
  * <p>The set does not carry the class library, which {@code luaL_openlibs} opens only when a debug
  * flag is enabled, so it is never part of a VM either way.

@@ -8,12 +8,15 @@ import io.github.leawind.luau.internal.jni.NativeValueCodec;
 import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
+import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.GcOperation;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
+import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
+import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
@@ -31,7 +34,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>Mutable globals and required-module caches survive successful calls and are never shared
  * between instances. Globals supplied by the {@link
  * io.github.leawind.luau.v1.api.runtime.InstanceConfig} are part of every VM the instance builds,
- * and the sandbox freezes the table that holds them.
+ * and a sandboxed VM freezes the table that holds them.
  *
  * <p>An instance belongs to the thread that created it and rejects calls from any other thread.
  * Before initialization it runs its root chunk with {@code execute}; after it, the stored export
@@ -54,11 +57,13 @@ public final class ScriptInstance implements AutoCloseable {
   private final byte[][] moduleNamesUtf8;
   private final byte[][] bytecodes;
   private final List<HostModule> hostModules;
-  private final long maxMemoryBytes;
-  private final HostCallbacks hostCallbacks;
-  private final int libraryMask;
+  private final InstanceConfig config;
   private final byte[][] globalNamesUtf8;
   private final LuauMember[] globalValues;
+  private final byte[][] libraryExtensionNamesUtf8;
+  private final byte[][] libraryExtensionKeysUtf8;
+  private final LuauMember[] libraryExtensionValues;
+  private final HostFunction requireLoader;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
   private NativeHostRegistry hostRegistry;
@@ -77,22 +82,14 @@ public final class ScriptInstance implements AutoCloseable {
       byte[][] moduleNamesUtf8,
       byte[][] bytecodes,
       List<HostModule> hostModules,
-      long maxMemoryBytes,
-      Map<String, LuauMember> globals,
-      HostCallbacks hostCallbacks,
-      int libraryMask) {
+      InstanceConfig config) {
     this.rootModuleNameUtf8 =
         Objects.requireNonNull(rootModuleNameUtf8, "rootModuleNameUtf8").clone();
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
     this.bytecodes = deepClone(bytecodes, "bytecodes");
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
-    this.maxMemoryBytes = maxMemoryBytes;
-    Objects.requireNonNull(hostCallbacks, "hostCallbacks");
-    // An explicit EMPTY means the same as installing nothing, which keeps the VM paths free of
-    // boundary crossings.
-    this.hostCallbacks = hostCallbacks == HostCallbacks.EMPTY ? null : hostCallbacks;
-    this.libraryMask = libraryMask;
-    Objects.requireNonNull(globals, "globals");
+    this.config = Objects.requireNonNull(config, "config");
+    Map<String, LuauMember> globals = config.globals();
     this.globalNamesUtf8 = new byte[globals.size()][];
     List<LuauMember> globalValueList = new ArrayList<>(globals.size());
     int globalIndex = 0;
@@ -103,20 +100,67 @@ public final class ScriptInstance implements AutoCloseable {
     }
     NativeValueCodec.requireWithinBoundary(globalValueList);
     this.globalValues = globalValueList.toArray(LuauMember[]::new);
+
+    int extensionCount = 0;
+    for (Map<String, LuauMember> members : config.libraryExtensions().values()) {
+      extensionCount += members.size();
+    }
+    this.libraryExtensionNamesUtf8 = new byte[extensionCount][];
+    this.libraryExtensionKeysUtf8 = new byte[extensionCount][];
+    List<LuauMember> extensionValueList = new ArrayList<>(extensionCount);
+    int extensionIndex = 0;
+    for (StandardLibrary library : StandardLibrary.values()) {
+      Map<String, LuauMember> members = config.libraryExtensions().get(library);
+      if (members == null) {
+        continue;
+      }
+      for (Map.Entry<String, LuauMember> member : members.entrySet()) {
+        this.libraryExtensionNamesUtf8[extensionIndex] =
+            library.libraryName().getBytes(StandardCharsets.UTF_8);
+        this.libraryExtensionKeysUtf8[extensionIndex] =
+            member.getKey().getBytes(StandardCharsets.UTF_8);
+        extensionValueList.add(member.getValue());
+        ++extensionIndex;
+      }
+    }
+    NativeValueCodec.requireWithinBoundary(extensionValueList);
+    this.libraryExtensionValues = extensionValueList.toArray(LuauMember[]::new);
+    this.requireLoader = config.requireLoader().orElse(null);
+
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
-    this.nativeHandle =
-        NativeBindings.createInstance(
-            this.rootModuleNameUtf8,
-            this.moduleNamesUtf8,
-            this.bytecodes,
-            this.hostRegistry,
-            this.globalNamesUtf8,
-            this.globalValues,
-            maxMemoryBytes,
-            this.hostCallbacks,
-            libraryMask);
+    this.nativeHandle = openNativeInstance(this.hostRegistry);
     this.debugger = new ScriptDebugger(this);
+  }
+
+  /**
+   * Builds the VM for the configured policy. Every instance creation goes through here, so a reset
+   * rebuilds exactly the VM the instance started with.
+   */
+  private long openNativeInstance(NativeHostRegistry registry) {
+    int libraryMask = 0;
+    for (StandardLibrary library : config.libraries()) {
+      libraryMask |= library.bit();
+    }
+    return NativeBindings.createInstance(
+        rootModuleNameUtf8,
+        moduleNamesUtf8,
+        bytecodes,
+        registry,
+        globalNamesUtf8,
+        globalValues,
+        config.maxMemoryBytes(),
+        // An explicit EMPTY means the same as installing nothing, which keeps the VM paths free of
+        // boundary crossings.
+        config.hostCallbacks() == HostCallbacks.EMPTY ? null : config.hostCallbacks(),
+        libraryMask,
+        config.sandboxed(),
+        config.hostTablesReadonly(),
+        config.requireGlobal(),
+        requireLoader,
+        libraryExtensionNamesUtf8,
+        libraryExtensionKeysUtf8,
+        libraryExtensionValues);
   }
 
   /**
@@ -616,17 +660,7 @@ public final class ScriptInstance implements AutoCloseable {
     writeLock.lock();
     try {
       NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
-      long replacement =
-          NativeBindings.createInstance(
-              rootModuleNameUtf8,
-              moduleNamesUtf8,
-              bytecodes,
-              replacementRegistry,
-              globalNamesUtf8,
-              globalValues,
-              maxMemoryBytes,
-              hostCallbacks,
-              libraryMask);
+      long replacement = openNativeInstance(replacementRegistry);
       // The handle is cleared first so that a host callback raised while the old VM is torn down
       // finds the instance closed instead of reaching a half-freed VM.
       long previous = nativeHandle;

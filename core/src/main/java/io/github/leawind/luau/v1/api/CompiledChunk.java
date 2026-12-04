@@ -9,7 +9,6 @@ import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -214,14 +213,7 @@ public final class CompiledChunk implements AutoCloseable {
       }
     }
     return new ScriptInstance(
-        rootModuleNameUtf8,
-        moduleNamesUtf8,
-        bytecodes,
-        contract.modules(),
-        config.maxMemoryBytes(),
-        config.globals(),
-        config.hostCallbacks(),
-        libraryMask(config.libraries()));
+        rootModuleNameUtf8, moduleNamesUtf8, bytecodes, contract.modules(), config);
   }
 
   /**
@@ -237,14 +229,6 @@ public final class CompiledChunk implements AutoCloseable {
       }
       bytecodes = null;
     }
-  }
-
-  private static int libraryMask(Set<StandardLibrary> libraries) {
-    int mask = 0;
-    for (StandardLibrary library : libraries) {
-      mask |= library.bit();
-    }
-    return mask;
   }
 
   private static byte[][] deepClone(byte[][] values, String name) {

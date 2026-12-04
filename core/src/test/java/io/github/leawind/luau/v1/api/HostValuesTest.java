@@ -11,6 +11,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.host.HostModuleFactory;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauMember;
@@ -285,6 +286,158 @@ class HostValuesTest {
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("mutate", List.of()));
       assertTrue(failure.message().contains("readonly"), failure::message);
+    }
+  }
+
+  @Test
+  void hostTablesAreMutableWhenThePolicyAllowsIt() {
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { affect: { damage: (number) -> number, level: number } }",
+                () ->
+                    LuauTable.of(
+                        "affect",
+                        LuauTable.of(
+                            "damage",
+                            (HostFunction) (context, arguments) -> List.of(new LuauNumber(1)),
+                            "level",
+                            new LuauNumber(1))),
+                """
+                local host = require("test/values@1")
+                return {
+                    change = function(): number
+                        (host.affect :: any).level = 9
+                        return host.affect.level
+                    end,
+                }
+                """);
+        ScriptInstance instance =
+            chunk.createInstance(InstanceConfig.builder().hostTablesReadonly(false).build())) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      assertEquals(
+          List.of(new LuauNumber(9)),
+          completed(instance.invokeExport("change", List.of())).values());
+    }
+  }
+
+  @Test
+  void aMutableHostTableWithAMetatableStillCrossesBackAsData() {
+    List<LuauValue> received = new ArrayList<>();
+    LuauTable metatable =
+        LuauTable.of("__len", (HostFunction) (context, arguments) -> List.of(new LuauNumber(0)));
+    LuauTable payload =
+        LuauTable.builder().field("x", new LuauNumber(3)).metatable(metatable).build();
+    LuauTable exports =
+        LuauTable.of(
+            "echo",
+            (HostFunction)
+                (context, arguments) -> {
+                  received.add(arguments.get(0));
+                  return List.of();
+                },
+            "payload",
+            payload);
+
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { echo: (any) -> (), payload: { x: number } }",
+                () -> exports,
+                """
+                local host = require("test/values@1")
+                return {
+                    pass = function(): boolean
+                        host.echo(host.payload)
+                        return true
+                    end,
+                    change = function(): number
+                        (host.payload :: any).x = 4
+                        return host.payload.x
+                    end,
+                }
+                """);
+        ScriptInstance instance =
+            chunk.createInstance(InstanceConfig.builder().hostTablesReadonly(false).build())) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      completed(instance.invokeExport("pass", List.of()));
+      assertEquals(List.of(LuauTable.of("x", new LuauNumber(3))), received);
+
+      assertEquals(
+          List.of(new LuauNumber(4)),
+          completed(instance.invokeExport("change", List.of())).values());
+    }
+  }
+
+  @Test
+  void aReadOnlyHostTableRunsItsNewindexMetamethodForAMissingKey() {
+    AtomicInteger writes = new AtomicInteger();
+    LuauTable metatable =
+        LuauTable.of(
+            "__newindex",
+            (HostFunction)
+                (context, arguments) -> {
+                  writes.incrementAndGet();
+                  return List.of();
+                });
+    LuauTable exports =
+        LuauTable.builder().field("existing", new LuauNumber(1)).metatable(metatable).build();
+
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { existing: number }",
+                () -> exports,
+                """
+                local host = require("test/values@1")
+                return {
+                    add = function(): boolean
+                        (host :: any).fresh = 1
+                        return true
+                    end,
+                    replace = function(): boolean
+                        (host :: any).existing = 1
+                        return true
+                    end,
+                }
+                """);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      assertEquals(
+          List.of(new LuauBoolean(true)),
+          completed(instance.invokeExport("add", List.of())).values());
+      assertEquals(1, writes.get());
+
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("replace", List.of()));
+      assertTrue(failure.message().contains("readonly"), failure::message);
+    }
+  }
+
+  @Test
+  void aFrozenScriptTableKeepsItsMetatableOnTheLuauSide() {
+    try (CompiledChunk chunk =
+            compile(
+                "return (nil :: any) :: { take: (any) -> any }",
+                () -> LuauTable.of("take", (HostFunction) (context, arguments) -> arguments),
+                """
+                local host = require("test/values@1")
+                return {
+                    give = function(): any
+                        local value = setmetatable({}, { index = 1 })
+                        table.freeze(value)
+                        return host.take(value)
+                    end,
+                }
+                """);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("give", List.of()));
+      assertTrue(failure.message().contains("metatables"), failure::message);
     }
   }
 

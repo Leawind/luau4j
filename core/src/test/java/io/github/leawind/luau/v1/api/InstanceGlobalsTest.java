@@ -403,6 +403,40 @@ class InstanceGlobalsTest {
   }
 
   @Test
+  void globalHostTablesAreMutableWhenThePolicyAllowsIt() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            Map.of(
+                "main",
+                """
+                return {
+                    change = function(): number
+                        (api :: any).x = 5
+                        return api.x
+                    end,
+                }
+                """),
+            HostContract.of(Map.of("api", "{ x: number }")));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(
+                InstanceConfig.builder()
+                    .hostTablesReadonly(false)
+                    .global("api", LuauTable.of("x", new LuauNumber(0)))
+                    .build())) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(
+          List.of(new LuauNumber(5)),
+          assertInstanceOf(
+                  ExecutionResult.Completed.class, instance.invokeExport("change", List.of()))
+              .values());
+    }
+  }
+
+  @Test
   void globalHostFunctionsStillWorkAfterReset() {
     AtomicInteger calls = new AtomicInteger();
     LuauTable api =
