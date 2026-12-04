@@ -8,7 +8,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 
 public final class NativeBindings {
-  public static final int EXPECTED_ABI_VERSION = 1;
+  public static final int EXPECTED_ABI_VERSION = 2;
 
   static {
     NativeLibraryLoader.load();
