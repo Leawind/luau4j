@@ -1,6 +1,7 @@
 package io.github.leawind.luau.v1.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,10 +79,16 @@ class ErrorValuesTest {
 
     var opaque = assertInstanceOf(ErrorValue.Opaque.class, failure.errorValue().orElseThrow());
     assertEquals("string", opaque.luauType());
-    assertTrue(failure.message().endsWith("[truncated]"), failure::message);
     assertTrue(
-        failure.message().getBytes(StandardCharsets.UTF_8).length <= ERROR_MESSAGE_LIMIT + 32,
+        failure.message().getBytes(StandardCharsets.UTF_8).length <= ERROR_MESSAGE_LIMIT,
         () -> "error message was " + failure.message().length() + " characters");
+    // The text is cut, never rewritten: what survives is a prefix of the message Luau produced.
+    assertFalse(failure.message().contains("[truncated]"), failure::message);
+    assertTrue(
+        failure.message().chars().anyMatch(character -> character == '\u754C'), failure::message);
+    assertTrue(
+        failure.message().chars().allMatch(character -> character == '\u754C' || character < 0x80),
+        failure::message);
     assertTrue(failure.metrics().peakMemoryBytes() > 0);
   }
 

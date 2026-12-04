@@ -12,8 +12,10 @@ import io.github.leawind.luau.v1.api.value.LuauValue;
  * reference that describes what it is.
  *
  * <p>Reading never relaxes the data boundary: a handle is not a {@link LuauValue}, so it can be
- * neither returned to a script nor passed to a host function, and the debugger accepts only a
- * {@link LuauValue} where it writes. The set of implementations is closed to {@link LuauValue} and
- * the three handle types in this package.
+ * neither returned to a script nor passed to a host function. Writing a local or an upvalue takes
+ * any value read from the same program, so a handle read out of one slot can be stored back into
+ * another, which is what the upstream {@code lua_setlocal} and {@code lua_setupvalue} accept. A
+ * {@link DebugOpaque} has no value behind it and cannot be written. The set of implementations is
+ * closed to {@link LuauValue} and the three handle types in this package.
  */
 public interface DebugValue {}

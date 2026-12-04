@@ -117,6 +117,19 @@ public final class NativeBindings {
   public static native NativeExecutionResult resumeInstance(
       long handle, HostCallContext hostContext, int stepMode);
 
+  /**
+   * Continues a paused invocation by raising an error value in it.
+   *
+   * <p>This is the upstream {@code lua_resumeerror} on the coroutine the pause suspended.
+   *
+   * @param handle the instance handle
+   * @param hostContext the host capabilities the invocation keeps
+   * @param errorValue the value to raise
+   * @return the execution result
+   */
+  public static native NativeExecutionResult resumeInstanceError(
+      long handle, HostCallContext hostContext, NativeDebugValue errorValue);
+
   public static native NativeExecutionResult terminatePausedInstance(long handle);
 
   public static native void closeInstance(long handle);
@@ -155,21 +168,21 @@ public final class NativeBindings {
   public static native NativeDebugVariable debugArgument(
       long handle, long threadId, int level, int index);
 
-  public static native boolean debugSetLocal(
-      long handle, long threadId, int level, int index, NativeValue value);
+  public static native byte[] debugSetLocal(
+      long handle, long threadId, int level, int index, NativeDebugValue value);
 
   public static native NativeDebugVariable debugUpvalue(
       long handle, long functionHandle, int index);
 
-  public static native boolean debugSetUpvalue(
-      long handle, long functionHandle, int index, NativeValue value);
+  public static native byte[] debugSetUpvalue(
+      long handle, long functionHandle, int index, NativeDebugValue value);
 
   public static native byte[] debugTrace(long handle, long threadId);
 
   public static native int debugBreakpoint(
       long handle, long functionHandle, int line, boolean enabled);
 
-  public static native int debugAtBreakpoint(long handle);
+  public static native int debugAtBreakpoint(long handle, long threadId);
 
   public static native void debugSingleStep(long handle, long threadId, boolean enabled);
 

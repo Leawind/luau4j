@@ -1,5 +1,6 @@
 package io.github.leawind.luau.v1.api;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -15,10 +16,13 @@ import io.github.leawind.luau.v1.api.debug.DebugThread;
 import io.github.leawind.luau.v1.api.debug.DebugVariable;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
+import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -109,8 +113,8 @@ class ScriptDebuggerInspectionTest {
           Optional.of(new DebugVariable("step", new LuauNumber(1))), debugger.local(frame, 2));
       assertEquals(Optional.empty(), debugger.local(frame, 3));
 
-      assertTrue(debugger.setLocal(frame, 1, new LuauNumber(100)));
-      assertFalse(debugger.setLocal(frame, 99, new LuauNumber(0)));
+      assertEquals(Optional.of("value"), debugger.setLocal(frame, 1, new LuauNumber(100)));
+      assertEquals(Optional.empty(), debugger.setLocal(frame, 99, new LuauNumber(0)));
       assertEquals(
           Optional.of(new DebugVariable("value", new LuauNumber(100))), debugger.local(frame, 1));
 
@@ -159,13 +163,89 @@ class ScriptDebuggerInspectionTest {
           Optional.of(new DebugVariable("base", new LuauNumber(42))), debugger.upvalue(add, 1));
       assertEquals(Optional.empty(), debugger.upvalue(add, 2));
 
-      assertTrue(debugger.setUpvalue(add, 1, new LuauNumber(100)));
+      assertEquals(Optional.of("base"), debugger.setUpvalue(add, 1, new LuauNumber(100)));
       assertEquals(
           Optional.of(new DebugVariable("base", new LuauNumber(100))), debugger.upvalue(add, 1));
-      assertFalse(debugger.setUpvalue(add, 2, new LuauNumber(0)));
+      assertEquals(Optional.empty(), debugger.setUpvalue(add, 2, new LuauNumber(0)));
 
       assertEquals(
           List.of(new LuauNumber(101)),
+          assertInstanceOf(ExecutionResult.Completed.class, debugger.resume()).values());
+    }
+  }
+
+  @Test
+  void argumentsBeyondTheDeclaredParametersCarryNoName() {
+    String module = "debug/inspect-varargs";
+    String program =
+        """
+        return {
+            run = function(...: any): number
+                local extra = 41
+                local total = extra + 1
+                return total
+            end,
+        }
+        """;
+    try (CompiledChunk chunk = compile(module, program);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
+
+      assertInstanceOf(
+          ExecutionResult.Paused.class,
+          instance.invokeExport("run", List.of(new LuauNumber(7), new LuauNumber(8))));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugFrame frame = debugger.frames(debugger.pausedThread().orElseThrow()).get(0);
+      // The frame declares no parameter, and the upstream lua_getargument reports no name, so an
+      // extra argument must not borrow the name of a local the frame happens to hold.
+      assertEquals(
+          Optional.of(new DebugVariable("", new LuauNumber(7))), debugger.argument(frame, 1));
+      assertEquals(
+          Optional.of(new DebugVariable("", new LuauNumber(8))), debugger.argument(frame, 2));
+      assertEquals(
+          List.of("", ""), debugger.arguments(frame).stream().map(DebugVariable::name).toList());
+    }
+  }
+
+  @Test
+  void writesAClosureHandleBackIntoTheProgram() {
+    try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(LOCALS_MODULE, 5).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugFrame frame = debugger.frames(debugger.pausedThread().orElseThrow()).get(0);
+      DebugFunction closure = debugger.frameInfo(frame).orElseThrow().function();
+
+      // Writing a closure into a local is what the upstream lua_setlocal accepts; the frame then
+      // fails to add it, which is the program's own reaction to the value it now holds.
+      assertEquals(Optional.of("value"), debugger.setLocal(frame, 1, closure));
+      var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, debugger.resume());
+      assertTrue(failed.message().contains("attempt to"), failed::message);
+    }
+  }
+
+  @Test
+  void refusesToWriteACoroutineHandle() {
+    try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(LOCALS_MODULE, 5).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugThread paused = debugger.pausedThread().orElseThrow();
+      DebugFrame frame = debugger.frames(paused).get(0);
+      // Upstream has no primitive that pushes an existing coroutine onto a stack, so a handle
+      // cannot
+      // be written back into the program.
+      assertThrows(IllegalArgumentException.class, () -> debugger.setLocal(frame, 1, paused));
+      assertEquals(
+          List.of(new LuauNumber(42)),
           assertInstanceOf(ExecutionResult.Completed.class, debugger.resume()).values());
     }
   }
@@ -335,9 +415,187 @@ class ScriptDebuggerInspectionTest {
   }
 
   @Test
-  void stepsRawSingleStepSwitch() {
-    try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
+  void readsTheFrameOfAYieldedCoroutine() {
+    String module = "debug/inspect-yielded";
+    String program =
+        """
+        return {
+            run = function(): number
+                local worker = coroutine.create(function(): number
+                    local marker = 1
+                    coroutine.yield(marker)
+                    return marker
+                end)
+                local ok, value = coroutine.resume(worker)
+                local total = 40
+                total += 2
+                return total
+            end,
+        }
+        """;
+    try (CompiledChunk chunk = compile(module, program);
         ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(10, instance.debugger().setBreakpoint(module, 10).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugThread yielded =
+          debugger.threads().stream()
+              .filter(thread -> thread.status() == DebugThread.Status.YIELD)
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("the program left no coroutine at a yield"));
+      assertEquals(yielded.stackDepth(), debugger.stackDepth(yielded));
+      // A coroutine suspended by a yield keeps its saved instruction pointer on the instruction it
+      // is about to run, so the frame reads have to travel through lua_callhook to report the yield
+      // line rather than the line after it.
+      DebugFrameInfo nativeFrame = debugger.frameInfo(new DebugFrame(yielded, 0)).orElseThrow();
+      assertEquals("C", nativeFrame.what(), nativeFrame::toString);
+      assertEquals(-1, nativeFrame.currentLine(), nativeFrame::toString);
+      DebugFrameInfo info = debugger.frameInfo(new DebugFrame(yielded, 1)).orElseThrow();
+      assertEquals(5, info.currentLine(), info::toString);
+      assertTrue(info.source().contains(module), info::toString);
+
+      debugger.clearBreakpoints();
+      assertInstanceOf(ExecutionResult.Completed.class, debugger.resume());
+    }
+  }
+
+  @Test
+  void raisesAnErrorInsideTheProtectedCallThatStopped() {
+    String module = "debug/inspect-resume-error-inline";
+    String program =
+        """
+        return {
+            run = function(): string
+                local ok, message = pcall(function(): number
+                    local marker = 1
+                    marker += 1
+                    return marker
+                end)
+                if ok then
+                    return "resumed: " .. tostring(message)
+                end
+                return tostring(message)
+            end,
+        }
+        """;
+    try (CompiledChunk chunk = compile(module, program);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      var completed =
+          assertInstanceOf(
+              ExecutionResult.Completed.class,
+              instance.debugger().resumeError(new LuauString("stop here")));
+      LuauString message = assertInstanceOf(LuauString.class, completed.values().get(0));
+      assertEquals("stop here", message.value());
+      assertFalse(instance.isFaulted());
+    }
+  }
+
+  @Test
+  void aHookThatThrowsLeavesThePauseUsable() {
+    try (CompiledChunk chunk = compile(COROUTINE_MODULE, COROUTINE_PROGRAM);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(COROUTINE_MODULE, 5).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugThread worker =
+          debugger.threads().stream()
+              .filter(thread -> thread.status() == DebugThread.Status.BREAK)
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("the program stopped no coroutine"));
+
+      // The hook runs inside the VM; a failure stays there instead of leaving an exception pending
+      // for the calls the hook performs after it returns.
+      assertDoesNotThrow(() ->
+          debugger.callHook(
+              worker,
+              frame -> {
+                throw new IllegalStateException("hook failed");
+              }));
+      assertDoesNotThrow(() -> debugger.callHook(worker, frame -> assertEquals(0, frame.level())));
+      assertEquals(
+          List.of(new LuauNumber(42)),
+          assertInstanceOf(ExecutionResult.Completed.class, debugger.resume()).values());
+    }
+  }
+
+  @Test
+  void raisesAnErrorIntoThePausedProgram() {
+    String module = "debug/inspect-resume-error";
+    String program =
+        """
+        return {
+            run = function(): string
+                local worker = coroutine.create(function(): number
+                    local marker = 1
+                    marker += 1
+                    return marker
+                end)
+                local ok, message = coroutine.resume(worker)
+                if ok then
+                    return "resumed: " .. tostring(message)
+                end
+                return tostring(message)
+            end,
+        }
+        """;
+    try (CompiledChunk chunk = compile(module, program);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      // lua_resumeerror raises the value in the coroutine that stopped, so the program's own
+      // coroutine.resume sees it the way it sees an error Luau raised.
+      var completed =
+          assertInstanceOf(
+              ExecutionResult.Completed.class, debugger.resumeError(new LuauString("stop here")));
+      LuauString message = assertInstanceOf(LuauString.class, completed.values().get(0));
+      assertTrue(message.value().contains("stop here"), message::toString);
+      assertFalse(instance.isFaulted());
+
+      // The instance kept its coroutine, so the next invocation still runs; the worker now reaches
+      // the breakpoint again, so the breakpoint is released first.
+      debugger.clearBreakpoints();
+      assertEquals(
+          "resumed: 2",
+          assertInstanceOf(
+                  LuauString.class,
+                  assertInstanceOf(
+                          ExecutionResult.Completed.class, instance.invokeExport("run", List.of()))
+                      .values()
+                      .get(0))
+              .value());
+    }
+  }
+
+  @Test
+  void stepsRawSingleStepSwitch() {
+    List<Long> stepThreads = new ArrayList<>();
+    List<Integer> stepLines = new ArrayList<>();
+    HostCallbacks callbacks =
+        new HostCallbacks() {
+          @Override
+          public void debugStep(long threadId, int currentLine) {
+            stepThreads.add(threadId);
+            stepLines.add(currentLine);
+          }
+        };
+    try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
+        ScriptInstance instance =
+            chunk.createInstance(
+                InstanceConfig.builder()
+                    .maxMemoryBytes(64L * 1024 * 1024)
+                    .hostCallbacks(callbacks)
+                    .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       instance.debugger().setBreakpoint(LOCALS_MODULE, 5);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
@@ -349,6 +607,16 @@ class ScriptDebuggerInspectionTest {
       var stepped = assertInstanceOf(ExecutionResult.Paused.class, debugger.resume());
       assertEquals(PauseInfo.Reason.STEP, stepped.pauseInfo().reason());
       assertTrue(stepped.pauseInfo().location().line() >= 5);
+
+      // The step hook reports the line of each instruction, and the instruction that paused last is
+      // the one the pause stands on.
+      assertFalse(stepLines.isEmpty(), "the single step reported no debugHook event");
+      assertEquals(
+          List.of(thread.id()), stepThreads.stream().distinct().toList(), stepThreads::toString);
+      assertEquals(
+          stepped.pauseInfo().location().line(),
+          stepLines.get(stepLines.size() - 1),
+          stepLines::toString);
 
       debugger.setSingleStep(debugger.pausedThread().orElseThrow(), false);
       assertEquals(
@@ -380,7 +648,13 @@ class ScriptDebuggerInspectionTest {
           assertInstanceOf(DebugOpaque.class, debugger.local(frame, 2).orElseThrow().value());
       assertEquals("table", opaque.typeName());
       assertFalse(opaque.description().isEmpty());
-      assertInstanceOf(DebugFunction.class, debugger.local(frame, 3).orElseThrow().value());
+      DebugFunction callback =
+          assertInstanceOf(DebugFunction.class, debugger.local(frame, 3).orElseThrow().value());
+      // A closure read as a value carries the identity of the prototype it was compiled from, the
+      // pair protoId/bytecodeId a debugger matches closures by.
+      assertTrue(callback.protoId() > 0, callback::toString);
+      assertTrue(callback.bytecodeId() >= 0, callback::toString);
+      assertEquals(0, callback.upvalueCount(), callback::toString);
       DebugThread worker =
           assertInstanceOf(DebugThread.class, debugger.local(frame, 4).orElseThrow().value());
       assertEquals(DebugThread.Status.OK, worker.status());

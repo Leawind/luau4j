@@ -1,5 +1,7 @@
 package io.github.leawind.luau.v1.api.runtime;
 
+import java.util.Optional;
+
 /**
  * The VM's own callback hooks, forwarded to the host as the upstream API defines them.
  *
@@ -19,6 +21,11 @@ package io.github.leawind.luau.v1.api.runtime;
  * <p>Installing no hooks costs nothing: Luau tests the callback pointer before it calls one, and
  * the native boundary tests the reference again before it crosses into Java. Passing {@link #EMPTY}
  * installs none as well.
+ *
+ * <p>The upstream callback struct carries one private pointer slot for the embedder, {@code
+ * lua_Callbacks::userdata}, which Luau promises never to overwrite. This runtime keeps its own
+ * state in the thread data {@code lua_getthreaddata} returns instead, so that slot stays at its
+ * null value and the host's state belongs in its {@code HostCallbacks} implementation.
  *
  * <p>The upstream {@code panic} hook is not provided. This build compiles Luau with C++ exceptions
  * ({@code LUA_USE_LONGJMP} is 0), so an unprotected error is reported by throwing {@code
@@ -49,29 +56,67 @@ public interface HostCallbacks {
   /**
    * Called when a Luau thread is created or destroyed.
    *
-   * @param created {@code true} when the thread has just been created, {@code false} when it is
-   *     about to be freed
+   * <p>This is the upstream {@code userthread(lua_State* LP, lua_State* L)}, with each state named
+   * by the identity {@link io.github.leawind.luau.v1.api.debug.DebugThread#id()} reports.
+   *
+   * @param parentThreadId the thread that created {@code threadId}, or {@code 0} when the thread is
+   *     being destroyed, which is the upstream {@code LP == NULL}
    * @param threadId the identity of the Luau thread, which stays valid for the lifetime of that
    *     thread; it is not a Java thread id
    */
-  default void userthread(boolean created, long threadId) {}
+  default void userthread(long parentThreadId, long threadId) {}
 
-  /** Called when the VM reaches a breakpoint, after the built-in debugger handled it. */
-  default void debugBreak() {}
+  /**
+   * Called when the VM reaches a breakpoint, after the built-in debugger handled it.
+   *
+   * <p>This is the upstream {@code debugbreak(lua_State* L, lua_Debug* ar)}. Luau fills only {@code
+   * ar->currentline} before that hook, and passes its own state as {@code L}; the call arrives here
+   * with the same two pieces of information. Read the rest of the frame through {@link
+   * io.github.leawind.luau.v1.api.ScriptDebugger} once execution pauses.
+   *
+   * @param threadId the identity of the thread that reached the breakpoint
+   * @param currentLine the line the instruction stands at, or {@code -1} for a frame written in
+   *     native code
+   */
+  default void debugBreak(long threadId, int currentLine) {}
 
-  /** Called after a single-step instruction, after the built-in debugger handled it. */
-  default void debugStep() {}
+  /**
+   * Called after a single-step instruction, after the built-in debugger handled it.
+   *
+   * <p>This is the upstream {@code debugstep(lua_State* L, lua_Debug* ar)}, which carries the same
+   * two pieces of information as {@link #debugBreak(long, int)}.
+   *
+   * @param threadId the identity of the thread that stepped
+   * @param currentLine the line the instruction stands at, or {@code -1} for a frame written in
+   *     native code
+   */
+  default void debugStep(long threadId, int currentLine) {}
 
-  /** Called when another thread interrupted this one, after the built-in debugger handled it. */
-  default void debugInterrupt() {}
+  /**
+   * Called when another thread interrupted this one, after the built-in debugger handled it.
+   *
+   * <p>This is the upstream {@code debuginterrupt(lua_State* L, lua_Debug* ar)}: the hook runs on
+   * {@code L}, the thread whose break is being reported, and {@code ar->userdata} is the coroutine
+   * that was suspended, which Luau passes here as a thread identity.
+   *
+   * @param threadId the identity of the thread the hook runs on
+   * @param suspendedThreadId the identity of the coroutine that was suspended, or {@code 0} when
+   *     Luau passed none
+   */
+  default void debugInterrupt(long threadId, long suspendedThreadId) {}
 
   /**
    * Called when a protected call ends in an error.
    *
-   * <p>This is where an error the script caught with {@code pcall} stays observable: the invocation
-   * itself completes normally.
+   * <p>This is the upstream {@code debugprotectederror(lua_State* L)}. The hook runs on the thread
+   * whose protected call caught the error, and the error value Luau raised is still on that
+   * thread's stack when the hook runs, which is what makes an error the script caught with {@code
+   * pcall} observable here; the invocation itself completes normally.
+   *
+   * @param threadId the identity of the thread the error was raised in
+   * @param error the error value Luau raised, empty when the thread carries none
    */
-  default void debugProtectedError() {}
+  default void debugProtectedError(long threadId, Optional<ErrorValue> error) {}
 
   /** Called before Luau resumes a coroutine. */
   default void beforeResume() {}
@@ -104,21 +149,26 @@ public interface HostCallbacks {
   /**
    * Called when a string is created, so the host can assign it an atom id.
    *
-   * <p>The value is the string's bytes decoded as UTF-8, with malformed sequences replaced; a host
-   * that needs the exact bytes should not rely on atom ids. The returned id is truncated to 16 bits
-   * like the upstream {@code int16_t}, and {@code -1} means the host assigns no atom.
+   * <p>This is the upstream {@code useratom(lua_State* L, const char* s, size_t l)}: the value is
+   * the string's bytes exactly as Luau holds them, and Luau strings are arbitrary byte sequences,
+   * so a host that wants text decodes it itself. The returned id is truncated to 16 bits like the
+   * upstream {@code int16_t}, and {@code -1} means the host assigns no atom.
    *
-   * @param value the string contents
+   * @param value the string's bytes, which the host must not modify
    * @return the atom id for this string, or {@code -1} for none
    */
-  default int atomId(String value) {
+  default int atomId(byte[] value) {
     return -1;
   }
 
   /**
    * Called before a finalizer is attached to a coroutine by the current thread.
    *
-   * @param threadId the identity of the coroutine the finalizer is attached to
+   * <p>This is the upstream {@code userfinalizer(lua_State* L, lua_State* co)}, with each state
+   * named by the identity {@link io.github.leawind.luau.v1.api.debug.DebugThread#id()} reports.
+   *
+   * @param ownerThreadId the identity of the thread that attaches the finalizer
+   * @param coroutineThreadId the identity of the coroutine the finalizer is attached to
    */
-  default void finalizerAttached(long threadId) {}
+  default void finalizerAttached(long ownerThreadId, long coroutineThreadId) {}
 }

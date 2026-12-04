@@ -8,19 +8,20 @@ import java.util.Objects;
  *
  * <p>Coverage is recorded only when the program was compiled with a {@link
  * io.github.leawind.luau.v1.api.compile.CompileOptions#coverageLevel()} greater than 0. With level
- * 0 the VM emits no coverage instructions, so every hit count is 0.
+ * 0 the VM emits no coverage instructions, so every line reports that it carries none.
  *
  * <p>The entries follow the nesting of the module: {@link #depth()} is 0 for the module's root
  * function and one more for each function nested in it.
  *
  * @param name the debug name Luau reports, empty when the function has none
- * @param lineDefined the one-based source line the function is defined at
+ * @param lineDefined the source line the function is defined at
  * @param depth the nesting depth below the module's root function
- * @param lineHits the hit count of each source line; index {@code i} is line {@code lineDefined +
- *     i}, and a line that never ran or carries no coverage instruction reports 0
+ * @param lineHits the hit count of each source line of the module, indexed by the absolute line
+ *     number: entry {@code i} is line {@code i}, {@code -1} marks a line that carries no coverage
+ *     instruction, and {@code 0} marks a line no execution reached
  */
 public record FunctionCoverage(String name, int lineDefined, int depth, int[] lineHits) {
-  /** Rejects null arguments, a negative line or depth, and a negative hit count. */
+  /** Rejects null arguments, a negative line or depth, and a hit count below {@code -1}. */
   public FunctionCoverage {
     Objects.requireNonNull(name, "name");
     Objects.requireNonNull(lineHits, "lineHits");
@@ -32,16 +33,16 @@ public record FunctionCoverage(String name, int lineDefined, int depth, int[] li
     }
     lineHits = lineHits.clone();
     for (int hits : lineHits) {
-      if (hits < 0) {
+      if (hits < -1) {
         throw new IllegalArgumentException("Coverage hit counts must not be negative");
       }
     }
   }
 
   /**
-   * Returns the hit count of each source line.
+   * Returns the hit count of each source line of the module.
    *
-   * @return a copy of the hit counts, index {@code i} being line {@code lineDefined + i}
+   * @return a copy of the hit counts, entry {@code i} being line {@code i}
    */
   @Override
   public int[] lineHits() {

@@ -8,6 +8,10 @@ import java.util.Objects;
  * <p>A frame addresses a level inside one coroutine, so it carries both. The level is the one
  * {@link io.github.leawind.luau.v1.api.ScriptDebugger#frameInfo(DebugFrame)} reports, and reading a
  * frame after the paused invocation continued fails.
+ *
+ * <p>The coroutine identifies the frame; the level is not validated against the pause. A level
+ * beyond the coroutine's depth addresses no frame, and reading it reports nothing, exactly as the
+ * upstream {@code lua_getinfo} reports no information for a level past the last one.
  */
 public final class DebugFrame {
   private final DebugThread thread;
@@ -16,8 +20,9 @@ public final class DebugFrame {
   /**
    * Creates a frame address.
    *
-   * <p>The debugger produces the frames it hands out; an address built by other code is not part of
-   * the current pause and every read through it fails.
+   * <p>The debugger produces the frames it hands out, and a frame built by other code is rejected
+   * by every read unless its coroutine still belongs to the current pause; the level is read from
+   * the coroutine when the frame is used.
    *
    * @param thread the coroutine the frame belongs to
    * @param level the call level inside that coroutine, zero being the innermost frame

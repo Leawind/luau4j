@@ -37,9 +37,9 @@ import java.util.Set;
  *
  * <p>Breakpoints and stepping refer to the compiled program the instance was created from. Every
  * method except {@link #requestPause()} and {@link #requestTerminate()} has to run on the
- * instance's owner thread while it is not executing; changing breakpoints additionally requires a
- * healthy, unpaused instance, while the read-only methods also work while it is paused and while it
- * is faulted.
+ * instance's owner thread while it is not executing. Breakpoints can be changed at any time the
+ * instance is not executing, including while it is paused, and the read-only methods also work
+ * while it is faulted.
  *
  * <p>While an invocation is paused the debugger inspects the program the way the upstream debug API
  * does: it lists coroutines, reads call frames, locals, arguments and upvalues, formats a stack
@@ -56,6 +56,8 @@ public final class ScriptDebugger {
   private final Map<DebugFunction, Long> functionIds = new IdentityHashMap<>();
   private final Map<Long, DebugFunction> functionsById = new HashMap<>();
   private final Map<FrameKey, DebugFrame> framesByKey = new HashMap<>();
+  private static final System.Logger LOGGER = System.getLogger(ScriptDebugger.class.getName());
+  private static final byte[] EMPTY_BYTES = new byte[0];
   private int hookDepth;
 
   ScriptDebugger(ScriptInstance instance) {
@@ -75,7 +77,7 @@ public final class ScriptDebugger {
    * @return the resolved breakpoint
    * @throws IllegalArgumentException if the module name is not a valid logical module name or the
    *     line is not positive
-   * @throws IllegalStateException if the instance is closed, faulted, executing or paused
+   * @throws IllegalStateException if the instance is closed, faulted or executing
    * @throws NullPointerException if {@code moduleName} is null
    */
   public Breakpoint setBreakpoint(String moduleName, int line) {
@@ -83,7 +85,7 @@ public final class ScriptDebugger {
     if (line <= 0) {
       throw new IllegalArgumentException("Breakpoint line must be positive");
     }
-    instance.checkDebuggerAccess(false);
+    instance.checkDebuggerAccess();
     RequestKey request = new RequestKey(moduleName, line);
     Breakpoint existing = breakpoints.get(request);
     if (existing != null) {
@@ -151,11 +153,11 @@ public final class ScriptDebugger {
    *
    * @param breakpoint the active breakpoint to disable
    * @throws IllegalArgumentException if the breakpoint is not active on this debugger
-   * @throws IllegalStateException if the instance is closed, faulted, executing or paused
+   * @throws IllegalStateException if the instance is closed, faulted or executing
    * @throws NullPointerException if {@code breakpoint} is null
    */
   public void removeBreakpoint(Breakpoint breakpoint) {
-    instance.checkDebuggerAccess(false);
+    instance.checkDebuggerAccess();
     Objects.requireNonNull(breakpoint, "breakpoint");
     RequestKey request = new RequestKey(breakpoint.moduleName(), breakpoint.requestedLine());
     Breakpoint active = breakpoints.get(request);
@@ -177,10 +179,10 @@ public final class ScriptDebugger {
   /**
    * Disables every active breakpoint.
    *
-   * @throws IllegalStateException if the instance is closed, faulted, executing or paused
+   * @throws IllegalStateException if the instance is closed, faulted or executing
    */
   public void clearBreakpoints() {
-    instance.checkDebuggerAccess(false);
+    instance.checkDebuggerAccess();
     for (ResolvedKey breakpoint : Set.copyOf(resolvedReferences.keySet())) {
       instance.updateBreakpoint(breakpoint.moduleName(), breakpoint.line(), false);
     }
@@ -210,19 +212,28 @@ public final class ScriptDebugger {
   }
 
   /**
-   * Returns whether the VM stands on a breakpoint instruction while its host hook runs.
+   * Returns whether a coroutine stands on a breakpoint instruction.
    *
-   * <p>Luau raises a {@link io.github.leawind.luau.v1.api.runtime.HostCallbacks#debugBreak()} hook
-   * from the breakpoint instruction itself, so this method reports {@code true} while that hook
-   * runs. In every other situation, including ordinary execution, a debugger pause, another
-   * debugger callback and an idle instance, there is no breakpoint context and it reports {@code
-   * false}. It never predicts whether execution will stop at a breakpoint later.
+   * <p>This is the upstream {@code lua_atbreakpoint}, which reports whether the instruction the
+   * coroutine stopped at is a breakpoint Luau planted rather than an ordinary instruction. A pause
+   * a source breakpoint produced therefore reports {@code true}, while a pause requested through
+   * {@link #requestPause()}, a debugger step and a single-step stop report {@code false}.
    *
-   * @return {@code true} only while a {@code debugBreak} hook runs
-   * @throws IllegalStateException if the instance is closed or called from another thread
+   * <p>The upstream call only means something on a coroutine stopped inside Luau, and Luau moves
+   * the instruction pointer past the breakpoint for the duration of its own debug hook, so inside a
+   * {@link io.github.leawind.luau.v1.api.runtime.HostCallbacks#debugBreak(long, int)} hook the
+   * upstream answer is {@code false}. Ask a paused coroutine instead.
+   *
+   * @param thread the coroutine to ask
+   * @return {@code true} when the coroutine stopped on a breakpoint instruction
+   * @throws IllegalStateException if the instance is closed, faulted, not paused, or the handle
+   *     does not belong to the current pause
+   * @throws NullPointerException if {@code thread} is null
    */
-  public boolean atBreakpoint() {
-    return instance.debugAtBreakpoint();
+  public boolean atBreakpoint(DebugThread thread) {
+    long threadId = requireThread(thread);
+    instance.checkDebuggerPausedAccess();
+    return instance.debugAtBreakpoint(threadId);
   }
 
   /**
@@ -401,28 +412,31 @@ public final class ScriptDebugger {
   /**
    * Writes one local variable of a call frame.
    *
-   * <p>This is the upstream {@code lua_setlocal}. Only a data value can be written, so a function
-   * or a coroutine read from the program can never be injected back into it.
+   * <p>This is the upstream {@code lua_setlocal}: the value is any value read from the same
+   * program, so a closure read out of one slot can be stored into another. A coroutine handle and
+   * an opaque reference have no value that can be pushed onto the stack, so they cannot be written.
    *
    * @param frame the frame to write
    * @param index the one-based local index
-   * @param value the data value to store
-   * @return {@code true} when the frame held the local and the value was stored
-   * @throws IllegalArgumentException if {@code index} is not positive
+   * @param value the value to store
+   * @return the name Luau reports for the local that was written, or empty when the frame held no
+   *     local at that index
+   * @throws IllegalArgumentException if {@code index} is not positive or the value cannot be
+   *     written
    * @throws IllegalStateException if the instance is closed, faulted, executing or not paused, or
    *     the handle does not belong to the current pause
    * @throws NullPointerException if {@code frame} or {@code value} is null
    */
-  public boolean setLocal(DebugFrame frame, int index, LuauValue value) {
+  public Optional<String> setLocal(DebugFrame frame, int index, DebugValue value) {
     Objects.requireNonNull(frame, "frame");
-    Objects.requireNonNull(value, "value");
     if (index <= 0) {
       throw new IllegalArgumentException("Variable index must be positive");
     }
     long handle = pausedHandle();
-    NativeValue nativeValue = NativeValueCodec.toNativeValues(List.of(value))[0];
-    return NativeBindings.debugSetLocal(
-        handle, requireThread(frame.thread()), frame.level(), index, nativeValue);
+    long threadId = requireThread(frame.thread());
+    return name(
+        NativeBindings.debugSetLocal(
+            handle, threadId, frame.level(), index, toNativeWriteValue(value)));
   }
 
   /**
@@ -485,26 +499,29 @@ public final class ScriptDebugger {
   /**
    * Writes one upvalue of a closure.
    *
-   * <p>This is the upstream {@code lua_setupvalue}. Only a data value can be written.
+   * <p>This is the upstream {@code lua_setupvalue}: the value is any value read from the same
+   * program, and the name is the one Luau reports for the upvalue that was written.
    *
    * @param function the closure to write
    * @param index the one-based upvalue index
-   * @param value the data value to store
-   * @return {@code true} when the closure held the upvalue and the value was stored
-   * @throws IllegalArgumentException if {@code index} is not positive
+   * @param value the value to store
+   * @return the name Luau reports for the upvalue that was written, or empty when the closure held
+   *     no upvalue at that index
+   * @throws IllegalArgumentException if {@code index} is not positive or the value cannot be
+   *     written
    * @throws IllegalStateException if the instance is closed, faulted, executing or not paused, or
    *     the handle does not belong to the current pause
    * @throws NullPointerException if {@code function} or {@code value} is null
    */
-  public boolean setUpvalue(DebugFunction function, int index, LuauValue value) {
+  public Optional<String> setUpvalue(DebugFunction function, int index, DebugValue value) {
     Objects.requireNonNull(function, "function");
-    Objects.requireNonNull(value, "value");
     if (index <= 0) {
       throw new IllegalArgumentException("Upvalue index must be positive");
     }
     long handle = pausedHandle();
-    NativeValue nativeValue = NativeValueCodec.toNativeValues(List.of(value))[0];
-    return NativeBindings.debugSetUpvalue(handle, requireFunction(function), index, nativeValue);
+    return name(
+        NativeBindings.debugSetUpvalue(
+            handle, requireFunction(function), index, toNativeWriteValue(value)));
   }
 
   /**
@@ -553,7 +570,19 @@ public final class ScriptDebugger {
     DebugFrame frame = canonicalFrame(thread, 0);
     ++hookDepth;
     try {
-      NativeBindings.debugCallHook(handle, threadId, () -> hook.onHook(frame));
+      NativeBindings.debugCallHook(
+          handle,
+          threadId,
+          () -> {
+            try {
+              hook.onHook(frame);
+            } catch (Throwable throwable) {
+              // A hook that fails has already done whatever it did to the program; letting the
+              // failure cross the boundary would leave an exception pending on the VM stack for the
+              // calls that still run inside the hook.
+              LOGGER.log(System.Logger.Level.WARNING, "Debug hook failed", throwable);
+            }
+          });
     } finally {
       --hookDepth;
     }
@@ -626,6 +655,27 @@ public final class ScriptDebugger {
   }
 
   /**
+   * Continues the paused invocation by raising an error value in it.
+   *
+   * <p>This is the upstream {@code lua_resumeerror} on the coroutine the pause suspended: the value
+   * travels through the paused program the way an error Luau raised does, so a {@code pcall} or an
+   * {@code xpcall} handler still standing above the stop sees it and can handle it. The invocation
+   * therefore ends through the script's own error handling rather than being discarded; use {@link
+   * #terminate()} to drop it instead.
+   *
+   * @param error the error value to raise, which must be a value that can be pushed
+   * @return the result of the continued execution
+   * @throws IllegalArgumentException if the value cannot be written
+   * @throws IllegalStateException if the instance is closed, faulted, executing or not paused, or a
+   *     debug hook is running
+   * @throws NullPointerException if {@code error} is null
+   */
+  public ExecutionResult resumeError(DebugValue error) {
+    requireNoHook();
+    return instance.resumePausedError(toNativeWriteValue(error));
+  }
+
+  /**
    * Discards the paused invocation and faults the instance.
    *
    * <p>Only resetting or closing the instance remains possible afterwards.
@@ -681,6 +731,45 @@ public final class ScriptDebugger {
     return id;
   }
 
+  /**
+   * Encodes a value the debugger writes back into the program.
+   *
+   * <p>A closure travels as the handle the pause retained it under. A coroutine cannot be pushed
+   * onto a stack by the upstream API at all, and an opaque reference has no value behind it, so
+   * neither can be written.
+   */
+  private NativeDebugValue toNativeWriteValue(DebugValue value) {
+    Objects.requireNonNull(value, "value");
+    if (value instanceof DebugFunction function) {
+      NativeDebugFunction closure =
+          new NativeDebugFunction(
+              requireFunction(function), EMPTY_BYTES, EMPTY_BYTES, -1, 0, -1, 0);
+      return new NativeDebugValue(1, null, closure, null, EMPTY_BYTES, EMPTY_BYTES);
+    }
+    if (value instanceof LuauValue data) {
+      return new NativeDebugValue(
+          0,
+          NativeValueCodec.toNativeValues(List.of(data))[0],
+          null,
+          null,
+          EMPTY_BYTES,
+          EMPTY_BYTES);
+    }
+    if (value instanceof DebugThread) {
+      throw new IllegalArgumentException(
+          "A coroutine handle cannot be written back into the program");
+    }
+    throw new IllegalArgumentException("An opaque reference carries no value to write");
+  }
+
+  private static Optional<String> name(byte[] utf8) {
+    return Optional.ofNullable(utf8).map(ScriptDebugger::text);
+  }
+
+  private static String text(byte[] utf8) {
+    return new String(utf8, StandardCharsets.UTF_8);
+  }
+
   private void requireNoHook() {
     if (hookDepth > 0) {
       throw new IllegalStateException(
@@ -732,9 +821,7 @@ public final class ScriptDebugger {
     if (existing != null) {
       return existing;
     }
-    DebugThread thread =
-        new DebugThread(
-            statusOf(nativeThread.status()), nativeThread.pausedIndex(), nativeThread.stackDepth());
+    DebugThread thread = nativeThread.toDebugThread();
     threadsById.put(nativeThread.id(), thread);
     threadIds.put(thread, nativeThread.id());
     return thread;
@@ -797,23 +884,6 @@ public final class ScriptDebugger {
   private DebugFrame canonicalFrame(DebugThread thread, int level) {
     return framesByKey.computeIfAbsent(
         new FrameKey(thread, level), key -> new DebugFrame(key.thread(), key.level()));
-  }
-
-  private static DebugThread.Status statusOf(int status) {
-    return switch (status) {
-      case 0 -> DebugThread.Status.OK;
-      case 1 -> DebugThread.Status.YIELD;
-      case 2 -> DebugThread.Status.RUNTIME_ERROR;
-      case 3 -> DebugThread.Status.SYNTAX_ERROR;
-      case 4 -> DebugThread.Status.MEMORY_ERROR;
-      case 5 -> DebugThread.Status.ERROR_HANDLER;
-      case 6 -> DebugThread.Status.BREAK;
-      default -> throw new LinkageError("Unknown native coroutine status: " + status);
-    };
-  }
-
-  private static String text(byte[] utf8) {
-    return new String(utf8, StandardCharsets.UTF_8);
   }
 
   private record RequestKey(String moduleName, int line) {}
