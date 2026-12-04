@@ -21,6 +21,7 @@ class InstanceSandboxTest {
             LuauRuntime.compile("sandbox/library", LIBRARY_PROGRAM).chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var failure =
           assertInstanceOf(
@@ -36,6 +37,7 @@ class InstanceSandboxTest {
             LuauRuntime.compile("sandbox/library", LIBRARY_PROGRAM).chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(7)),
@@ -52,12 +54,14 @@ class InstanceSandboxTest {
             LuauRuntime.compile("sandbox/library", LIBRARY_PROGRAM).chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(7)),
           completed(instance.invokeExport("install", List.of())).values());
 
       instance.reset();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(7)),
           completed(instance.invokeExport("install", List.of())).values());
@@ -71,6 +75,7 @@ class InstanceSandboxTest {
             LuauRuntime.compile("sandbox/globals", GLOBAL_PROGRAM).chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       completed(instance.invokeExport("write", List.of()));
       assertEquals(
@@ -85,6 +90,7 @@ class InstanceSandboxTest {
             LuauRuntime.compile("sandbox/globals", GLOBAL_PROGRAM).chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var failure =
           assertInstanceOf(
@@ -118,6 +124,7 @@ class InstanceSandboxTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauString("x")),
@@ -154,6 +161,7 @@ class InstanceSandboxTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(6.25)),

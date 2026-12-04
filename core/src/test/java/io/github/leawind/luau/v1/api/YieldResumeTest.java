@@ -441,8 +441,11 @@ class YieldResumeTest {
       assertEquals(
           List.of(new LuauString("ready")),
           assertInstanceOf(ExecutionResult.Yielded.class, instance.initialize()).values());
+      assertFalse(instance.hasExports());
+      // The resumed initialization hands the export table back, and the host adopts it afterwards.
       assertInstanceOf(
           ExecutionResult.Completed.class, instance.resumeYielded(List.of(new LuauString("ok"))));
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauString("ok")),
@@ -470,6 +473,7 @@ class YieldResumeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(5)),
           assertInstanceOf(
@@ -549,7 +553,6 @@ class YieldResumeTest {
   private static HostModule hostModule() {
     return new HostModule(
         HOST_NAME,
-        "1",
         HOST_DECLARATION,
         () ->
             LuauTable.builder()

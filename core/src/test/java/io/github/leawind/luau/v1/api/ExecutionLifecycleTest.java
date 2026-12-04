@@ -12,6 +12,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
+import io.github.leawind.luau.v1.api.value.LuauTable;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,7 @@ class ExecutionLifecycleTest {
           List.of(),
           assertInstanceOf(ExecutionResult.Completed.class, instance.initialize()).values());
       assertFalse(instance.isFaulted());
+      assertFalse(instance.hasExports());
       assertEquals(
           "Script instance has no export table",
           assertThrows(IllegalStateException.class, () -> instance.invokeExport("run", List.of()))
@@ -50,7 +52,8 @@ class ExecutionLifecycleTest {
           List.of(new LuauNumber(1), new LuauString("two")),
           assertInstanceOf(ExecutionResult.Completed.class, instance.initialize()).values());
       assertFalse(instance.isFaulted());
-      // Nothing was adopted: the first value is not a table.
+      // Initialization adopts nothing, so every value is still data.
+      assertFalse(instance.hasExports());
       assertThrows(IllegalStateException.class, () -> instance.invokeExport("run", List.of()));
     }
   }
@@ -66,11 +69,12 @@ class ExecutionLifecycleTest {
           List.of(new LuauNumber(42)),
           assertInstanceOf(ExecutionResult.Completed.class, instance.initialize()).values());
       assertFalse(instance.isFaulted());
+      assertFalse(instance.hasExports());
     }
   }
 
   @Test
-  void initializeAdoptsTheFirstReturnedTableWithoutFreezingIt() {
+  void initializeReportsTheReturnedTableWithoutAdoptingIt() {
     var compilation =
         LuauRuntime.compile(
             "lifecycle/module",
@@ -88,11 +92,16 @@ class ExecutionLifecycleTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      // The adopted table is retained instead of being returned as data.
-      assertEquals(
-          List.of(),
-          assertInstanceOf(ExecutionResult.Completed.class, instance.initialize()).values());
-      // The script may keep writing to the module table it returned.
+      // Initialization hands the returned table back as data and adopts nothing.
+      var initialized = completed(instance.initialize());
+      assertEquals(1, initialized.values().size(), initialized::toString);
+      assertInstanceOf(LuauTable.class, initialized.values().get(0));
+      assertFalse(instance.hasExports());
+      assertThrows(IllegalStateException.class, () -> instance.invokeExport("bump", List.of()));
+
+      instance.bindExports(0);
+      assertTrue(instance.hasExports());
+      // The adopted table is the one the chunk returned, and it is not frozen.
       assertEquals(
           List.of(new LuauNumber(1)), completed(instance.invokeExport("bump", List.of())).values());
       assertEquals(
@@ -101,7 +110,7 @@ class ExecutionLifecycleTest {
   }
 
   @Test
-  void bindExportsAdoptsAnotherReturnedValue() {
+  void bindExportsAdoptsTheRequestedReturnedValue() {
     var compilation =
         LuauRuntime.compile(
             "lifecycle/bind",
@@ -118,9 +127,9 @@ class ExecutionLifecycleTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      assertEquals(
-          List.of(new LuauNumber(7)),
-          assertInstanceOf(ExecutionResult.Completed.class, instance.initialize()).values());
+      var initialized = completed(instance.initialize());
+      assertEquals(2, initialized.values().size(), initialized::toString);
+      assertEquals(new LuauNumber(7), initialized.values().get(1));
 
       instance.bindExports(0);
       assertEquals(
@@ -167,6 +176,23 @@ class ExecutionLifecycleTest {
   }
 
   @Test
+  void bindExportsAfterARootRunThatReturnedNothingReportsTheMissingValue() {
+    var compilation = LuauRuntime.compile("lifecycle/no-values", "local value = 1");
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      // The root chunk ran, so the failure is about the value it did not return, not about the
+      // instance never having run.
+      assertEquals(
+          "Root execution returned no value at index 0",
+          assertThrows(IllegalArgumentException.class, () -> instance.bindExports(0)).getMessage());
+      assertFalse(instance.hasExports());
+    }
+  }
+
+  @Test
   void aMissingExportIsAHostErrorThatLeavesTheInstanceUsable() {
     var compilation =
         LuauRuntime.compile(
@@ -185,6 +211,7 @@ class ExecutionLifecycleTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var missing =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("missing", List.of()));
@@ -219,6 +246,7 @@ class ExecutionLifecycleTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(
           ExecutionResult.RuntimeFailed.class, instance.invokeExport("fail", List.of()));
       assertFalse(instance.isFaulted());
@@ -251,6 +279,7 @@ class ExecutionLifecycleTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var exceeded =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class,
@@ -285,6 +314,7 @@ class ExecutionLifecycleTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       // Re-running the root chunk is allowed; it does not disturb the bound export table.
       assertDoesNotThrow(() -> instance.execute());
       assertFalse(instance.isFaulted());
@@ -312,9 +342,12 @@ class ExecutionLifecycleTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(1)), completed(instance.invokeExport("runs", List.of())).values());
+      // A later initialization runs the chunk again and leaves the bound table in place.
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertTrue(instance.hasExports());
       assertEquals(
           List.of(new LuauNumber(2)), completed(instance.invokeExport("runs", List.of())).values());
     }

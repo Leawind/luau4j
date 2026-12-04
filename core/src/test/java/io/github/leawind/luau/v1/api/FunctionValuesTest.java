@@ -41,6 +41,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(captured), captureProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("capture", List.of()));
 
       LuauFunction callback = assertInstanceOf(LuauFunction.class, captured.get());
@@ -61,6 +62,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), roundTripProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(5)),
           completed(instance.invokeExport("throughHost", List.of())).values());
@@ -72,6 +74,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), makeProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(9)),
           completed(instance.invokeExport("throughHost", List.of())).values());
@@ -83,6 +86,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), callableProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       // The export is a table with a __call metatable, not a function.
       assertEquals(
@@ -127,6 +131,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), applyProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(42)),
           completed(instance.invokeExport("apply", List.of())).values());
@@ -140,6 +145,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(captured), captureProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("capture", List.of()));
       LuauFunction callback = assertInstanceOf(LuauFunction.class, captured.get());
 
@@ -157,6 +163,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(captured), captureProgram())) {
       instance = chunk.createInstance();
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("capture", List.of()));
       LuauFunction callback = assertInstanceOf(LuauFunction.class, captured.get());
 
@@ -179,6 +186,7 @@ class FunctionValuesTest {
     try (CompiledChunk chunk = compile(exports(captured), captureProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("capture", List.of()));
       LuauFunction callback = assertInstanceOf(LuauFunction.class, captured.get());
 
@@ -198,7 +206,9 @@ class FunctionValuesTest {
         ScriptInstance first = chunk.createInstance();
         ScriptInstance second = chunk.createInstance()) {
       completed(first.initialize());
+      first.bindExports(0);
       completed(second.initialize());
+      second.bindExports(0);
       completed(first.invokeExport("capture", List.of()));
       LuauFunction callback = assertInstanceOf(LuauFunction.class, captured.get());
 
@@ -245,7 +255,7 @@ class FunctionValuesTest {
         LuauRuntime.compile(
             "main",
             Map.of("main", program),
-            List.of(new HostModule(HOST_NAME, "1", HOST_DECLARATION, factory)));
+            List.of(new HostModule(HOST_NAME, HOST_DECLARATION, factory)));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     return compilation.chunk().orElseThrow();
   }

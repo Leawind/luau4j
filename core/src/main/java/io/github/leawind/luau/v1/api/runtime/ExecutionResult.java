@@ -32,8 +32,8 @@ public sealed interface ExecutionResult
   /**
    * Successful execution and all values returned by the chunk.
    *
-   * <p>An initialization adopts the table it returns as the export table and reports its other
-   * values here; every other invocation reports everything it returned.
+   * <p>Every invocation reports everything it returned, whatever operation it was: upstream {@code
+   * lua_resume} leaves the values on the stack and no operation consumes one of them.
    *
    * <p>The value list may not contain null.
    *

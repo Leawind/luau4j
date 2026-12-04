@@ -40,7 +40,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/host@1",
-            "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
                 LuauTable.of(
@@ -73,6 +72,7 @@ class RuntimeBoundariesTest {
           assertInstanceOf(
               ExecutionResult.Completed.class,
               instance.initialize(HostCallContext.empty(), budget));
+      instance.bindExports(0);
       assertEquals(2, initialized.metrics().hostCalls());
 
       var remaining = budget.remainingAfter(initialized.metrics()).orElseThrow();
@@ -92,7 +92,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/host@1",
-            "1",
             "return (nil :: any) :: { large: () -> string }",
             () ->
                 LuauTable.of(
@@ -115,6 +114,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var result =
           instance.invokeExport(
               "run",
@@ -146,6 +146,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.invokeExport("save", List.of(LuauTable.sequence(List.of())));
       var empty =
           assertInstanceOf(
@@ -154,6 +155,7 @@ class RuntimeBoundariesTest {
 
       instance.reset();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.invokeExport(
           "save", List.of(LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(3)))));
       var saved =
@@ -175,6 +177,7 @@ class RuntimeBoundariesTest {
       instance.debugger().requestPause();
       instance.debugger().requestTerminate();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
     }
   }
@@ -184,7 +187,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/host@1",
-            "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
                 LuauTable.of(
@@ -213,6 +215,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(7, instance.debugger().setBreakpoint("main", 7).resolvedLine());
 
       var budget = new ExecutionBudget(Duration.ofSeconds(1), 1_000_000, 1, 1024);
@@ -253,7 +256,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/host@1",
-            "1",
             "return (nil :: any) :: { next: () -> number }",
             () ->
                 LuauTable.of(
@@ -284,6 +286,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var exceeded =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class,
@@ -301,7 +304,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/host@1",
-            "1",
             "return (nil :: any) :: { large: () -> string }",
             () ->
                 LuauTable.of(
@@ -333,6 +335,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var exceeded =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class,
@@ -370,6 +373,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance(new InstanceConfig(16L * 1024 * 1024))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var exceeded =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class,
@@ -411,6 +415,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance(new InstanceConfig(16L * 1024 * 1024))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var budget = new ExecutionBudget(Duration.ofSeconds(20), 100_000_000, 100, 0);
 
       // Equal contents collapse onto one VM string, so repeating them cannot exhaust the cap.
@@ -458,6 +463,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint("main", 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
       assertInstanceOf(ExecutionResult.Terminated.class, instance.debugger().terminate());
@@ -469,7 +475,6 @@ class RuntimeBoundariesTest {
     HostModule host =
         new HostModule(
             "boundary/out@1",
-            "1",
             "return (nil :: any) :: { multi: () -> (buffer, {[string]: string}) }",
             () ->
                 LuauTable.of(
@@ -502,6 +507,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var completed =
           assertInstanceOf(
               ExecutionResult.Completed.class,
@@ -534,6 +540,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var nested =
           LuauTable.sequence(
               List.of(
@@ -573,6 +580,7 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       for (int round = 0; round < 40; round++) {
         var churned =
             assertInstanceOf(
@@ -611,6 +619,7 @@ class RuntimeBoundariesTest {
           assertInstanceOf(
               ExecutionResult.Completed.class,
               instance.initialize(HostCallContext.empty(), budget));
+      instance.bindExports(0);
 
       var remaining = budget.remainingAfter(initialized.metrics()).orElseThrow();
       var exceeded =

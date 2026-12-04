@@ -71,6 +71,7 @@ class ScriptDebuggerTest {
       assertEquals(3, instance.debugger().setBreakpoint("debug/atbreakpoint", 3).resolvedLine());
 
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
       DebugThread paused = instance.debugger().pausedThread().orElseThrow();
@@ -100,6 +101,7 @@ class ScriptDebuggerTest {
                     .build())) {
       assertEquals(3, instance.debugger().setBreakpoint("debug/debugbreak", 3).resolvedLine());
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
       DebugThread paused = instance.debugger().pausedThread().orElseThrow();
@@ -240,7 +242,10 @@ class ScriptDebuggerTest {
       assertTrue(debugger.breakpoints().isEmpty(), debugger.breakpoints()::toString);
 
       var completed = assertInstanceOf(ExecutionResult.Completed.class, debugger.resume());
-      assertTrue(completed.values().isEmpty());
+      // The resumed initialization hands the export table back instead of adopting it.
+      assertEquals(1, completed.values().size(), completed::toString);
+      assertInstanceOf(LuauTable.class, completed.values().get(0));
+      instance.bindExports(0);
       assertTrue(completed.metrics().runtime().compareTo(paused.metrics().runtime()) > 0);
       assertFalse(debugger.isPaused());
       assertTrue(debugger.pauseInfo().isEmpty());
@@ -282,6 +287,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       Breakpoint breakpoint = instance.debugger().setBreakpoint("lib/worker", 3);
       assertEquals(4, breakpoint.resolvedLine());
 
@@ -327,6 +333,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint("debug/coroutine", 5).resolvedLine());
       assertEquals(6, instance.debugger().setBreakpoint("debug/coroutine", 6).resolvedLine());
 
@@ -388,6 +395,7 @@ class ScriptDebuggerTest {
       assertTrue(stackModules.containsAll(Set.of("lib/leaf", "lib/middle", "app/main")));
 
       assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(42)),
           assertInstanceOf(
@@ -402,7 +410,6 @@ class ScriptDebuggerTest {
     HostModule host =
         new HostModule(
             HOST_NAME,
-            "1",
             HOST_DECLARATION,
             () ->
                 LuauTable.of(
@@ -438,6 +445,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       Breakpoint breakpoint = instance.debugger().setBreakpoint("debug/host-main", 5);
       assertEquals(6, breakpoint.resolvedLine());
       HostCallContext context =
@@ -469,6 +477,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(9, instance.debugger().setBreakpoint("debug/request-pause", 9).resolvedLine());
       RequestControl control = new RequestControl();
       HostCallContext context =
@@ -521,6 +530,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       RequestControl control = new RequestControl();
       HostCallContext context =
           HostCallContext.builder().put(RequestControl.class, control).build();
@@ -571,6 +581,7 @@ class ScriptDebuggerTest {
         ScriptInstance intoInstance = chunk.createInstance();
         ScriptInstance overInstance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, intoInstance.initialize());
+      intoInstance.bindExports(0);
       assertEquals(8, intoInstance.debugger().setBreakpoint("debug/step", 8).resolvedLine());
       var callPause =
           assertInstanceOf(
@@ -600,6 +611,7 @@ class ScriptDebuggerTest {
               .values());
 
       assertInstanceOf(ExecutionResult.Completed.class, overInstance.initialize());
+      overInstance.bindExports(0);
       overInstance.debugger().setBreakpoint("debug/step", 8);
       assertInstanceOf(ExecutionResult.Paused.class, overInstance.invokeExport("run", List.of()));
       var skippedFunction =
@@ -639,6 +651,7 @@ class ScriptDebuggerTest {
         ScriptInstance intoInstance = chunk.createInstance();
         ScriptInstance overInstance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, intoInstance.initialize());
+      intoInstance.bindExports(0);
       assertEquals(
           8, intoInstance.debugger().setBreakpoint("debug/step-coroutine", 8).resolvedLine());
       var resumeCall =
@@ -660,6 +673,7 @@ class ScriptDebuggerTest {
               .values());
 
       assertInstanceOf(ExecutionResult.Completed.class, overInstance.initialize());
+      overInstance.bindExports(0);
       overInstance.debugger().setBreakpoint("debug/step-coroutine", 8);
       assertInstanceOf(ExecutionResult.Paused.class, overInstance.invokeExport("run", List.of()));
       var skippedChild =
@@ -699,6 +713,7 @@ class ScriptDebuggerTest {
       var root = assertInstanceOf(ExecutionResult.Paused.class, instance.debugger().stepOut());
       assertEquals(new SourceLocation("debug/step-module", 2), root.pauseInfo().location());
       assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(42)),
           assertInstanceOf(
@@ -725,6 +740,7 @@ class ScriptDebuggerTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       Breakpoint breakpoint = instance.debugger().setBreakpoint("debug/terminate", 4);
       assertEquals(4, breakpoint.resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
@@ -745,6 +761,7 @@ class ScriptDebuggerTest {
       assertFalse(instance.isFaulted());
       assertEquals(Set.of(breakpoint), instance.debugger().breakpoints());
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
       AtomicReference<Throwable> requestFailure = new AtomicReference<>();
@@ -770,7 +787,6 @@ class ScriptDebuggerTest {
   private static HostModule controlHostModule() {
     return new HostModule(
         CONTROL_NAME,
-        "1",
         CONTROL_DECLARATION,
         () ->
             LuauTable.of(

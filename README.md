@@ -53,13 +53,14 @@ var compilation = LuauRuntime.compile("main", """
 try (var chunk = compilation.chunk().orElseThrow();
      var instance = chunk.createInstance()) {
     instance.initialize();
+    instance.bindExports(0);
     var result = instance.invokeExport("add", List.of(new LuauNumber(2)));
 }
 ```
 
 The root module returns its export table as its first value.
-`initialize()` runs its top-level code and adopts that table, and `invokeExport(name, arguments)` calls a function from it.
-A chunk that returns no table still runs; `execute()` runs the root chunk without adopting anything, and `bindExports(index)` adopts a returned table explicitly.
+`initialize()` runs its top-level code and hands back the values it returned, and `bindExports(index)` adopts one of them as the export table that `invokeExport(name, arguments)` calls a function from.
+`execute()` runs the same chunk with the same return values, so a host that only needs them does not initialize at all.
 
 A script reaches Java only through what the host supplies.
 An instance supplies globals, which every module of the script can read:

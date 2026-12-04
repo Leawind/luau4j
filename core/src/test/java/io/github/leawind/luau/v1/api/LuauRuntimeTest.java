@@ -419,7 +419,10 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       var initialized = assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
-      assertTrue(initialized.values().isEmpty());
+      // Initialization reports the export table instead of adopting it.
+      assertEquals(1, initialized.values().size(), initialized::toString);
+      assertInstanceOf(LuauTable.class, initialized.values().get(0));
+      instance.bindExports(0);
 
       var sum =
           assertInstanceOf(
@@ -495,6 +498,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var echoed =
           assertInstanceOf(
@@ -544,6 +548,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var completed =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
@@ -585,6 +590,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var completed =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
@@ -622,6 +628,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var exceeded =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
@@ -648,6 +655,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       // A buffer is a reference upstream, so even a buffer beyond the data budget crosses as the
       // value the VM holds rather than as a copy of its bytes.
       var completed =
@@ -672,6 +680,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertThrows(
           IllegalArgumentException.class,
           () -> instance.invokeExport("echo", List.of(new LuauBuffer(new byte[1024 * 1024 + 1]))));
@@ -687,6 +696,7 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failure =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));

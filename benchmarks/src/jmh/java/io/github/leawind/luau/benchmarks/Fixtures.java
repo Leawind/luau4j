@@ -75,7 +75,6 @@ final class Fixtures {
   static HostModule hostModule() {
     return new HostModule(
         HOST_MODULE_NAME,
-        "1",
         "return (nil :: any) :: { noop: () -> number }",
         () ->
             LuauTable.of(

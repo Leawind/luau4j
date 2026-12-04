@@ -12,15 +12,16 @@ import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
  * An opaque compiled program containing a trusted root chunk and its source modules.
+ *
+ * <p>The bytecode is what upstream {@code luau_compile} produced; running it, in a fresh VM or in
+ * an instance, is upstream {@code luau_load} followed by {@code lua_resume}.
  *
  * <p>A chunk runs either on its own, in a fresh VM whose state is discarded afterwards, or through
  * instances that keep one VM and its globals alive across calls. Closing the chunk wipes the
@@ -35,7 +36,6 @@ public final class CompiledChunk implements AutoCloseable {
   private final Set<String> moduleNames;
   private final List<HostModule> hostModules;
   private final Set<String> hostModuleNames;
-  private final Map<String, String> hostModuleVersions;
   private byte[][] bytecodes;
 
   CompiledChunk(
@@ -57,13 +57,8 @@ public final class CompiledChunk implements AutoCloseable {
     this.moduleNames = Set.copyOf(names);
     this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     LinkedHashSet<String> hostNames = new LinkedHashSet<>();
-    LinkedHashMap<String, String> hostVersions = new LinkedHashMap<>();
-    this.hostModules.forEach(module -> {
-      hostNames.add(module.name());
-      hostVersions.put(module.name(), module.interfaceVersion());
-    });
+    this.hostModules.forEach(module -> hostNames.add(module.name()));
     this.hostModuleNames = Set.copyOf(hostNames);
-    this.hostModuleVersions = Map.copyOf(hostVersions);
   }
 
   /**
@@ -94,20 +89,12 @@ public final class CompiledChunk implements AutoCloseable {
   }
 
   /**
-   * Returns the interface version retained for each host module.
-   *
-   * @return an immutable map from host module name to its interface version
-   */
-  public Map<String, String> hostModuleVersions() {
-    return hostModuleVersions;
-  }
-
-  /**
    * Executes the root module in a fresh isolated and sandboxed VM.
    *
-   * <p>The VM limits its heap to 64 MiB and is discarded afterwards, so nothing it creates survives
-   * the call. It has no instance globals, so a program that reads a configured global runs through
-   * {@link #createInstance}.
+   * <p>This is the upstream {@code luau_load} followed by {@code lua_resume} on a freshly created
+   * {@code lua_State}. The VM limits its heap to 64 MiB and is discarded afterwards, so nothing it
+   * creates survives the call. It has no instance globals, so a program that reads a configured
+   * global runs through {@link #createInstance}.
    *
    * @return the execution result
    * @throws IllegalStateException if the chunk is closed, or the native execution boundary fails

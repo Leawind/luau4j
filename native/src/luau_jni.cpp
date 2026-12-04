@@ -379,6 +379,8 @@ struct NativeScriptInstance
     bool faulted = false;
     bool sandboxed = true;
     bool hostTablesReadonly = true;
+    // Set once the root chunk has run, whether or not it returned anything. Whether an export table
+    // exists is a separate question, answered by exportsRef through hasExports.
     bool initialized = false;
     bool paused = false;
     bool skipBreakpointOnce = false;
@@ -720,7 +722,6 @@ struct NativeScriptInstance
         lua_pushvalue(stack, index);
         exportsRef = lua_ref(stack, -1);
         lua_pop(stack, 1);
-        initialized = true;
     }
 
     JNIEnv* environment() const
@@ -3425,7 +3426,7 @@ bool executionSuspended(int status)
     return status == EXECUTION_PAUSED || status == EXECUTION_YIELDED;
 }
 
-jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executionStatus, int exportIndex, bool retainResults)
+jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executionStatus, bool retainResults)
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
@@ -3503,15 +3504,11 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         return result;
     }
 
-    // Upstream leaves every returned value on the stack; the host adopts one of them as the export
-    // table and receives the others as data.
+    // Upstream leaves every returned value on the stack, so all of them travel to the host. An
+    // export table is adopted later, by bindExports, from the retained copy: finishing a root
+    // execution never binds one by itself.
     if (retainResults)
         instance.retainLastResult(thread);
-    if (exportIndex >= 1 && exportIndex <= lua_gettop(thread) && lua_type(thread, exportIndex) == LUA_TTABLE)
-    {
-        instance.adoptExports(thread, exportIndex);
-        lua_remove(thread, exportIndex);
-    }
 
     ValueCodecContext valueContext;
     valueContext.allowReferences = instance.allowReferences;
@@ -3608,8 +3605,7 @@ jobject executeChunk(
     uint64_t maxRuntimeNanos,
     uint64_t maxInterruptChecks,
     uint64_t maxHostCalls,
-    uint64_t maxHostOutputBytes,
-    int exportIndex = -1
+    uint64_t maxHostOutputBytes
 )
 {
     ExecutionContext& context = instance.context;
@@ -3636,11 +3632,14 @@ jobject executeChunk(
         return result;
     }
     rememberModuleClosure(instance, thread, chunk, -1);
+    // The root chunk has run; whether an export table exists is a separate question, answered by
+    // exportsRef through hasExports.
+    instance.initialized = true;
 
     startExecutionSegment(thread, context);
     const int executionStatus = lua_resume(thread, nullptr, 0);
     finishExecutionSegment(thread, context);
-    return finishExecution(env, instance, executionStatus, exportIndex, true);
+    return finishExecution(env, instance, executionStatus, true);
 }
 /** Stages a diagnostic can carry; the Java enum mirrors these ids. */
 constexpr int DIAGNOSTIC_PARSE = 0;
@@ -6168,8 +6167,7 @@ extern "C"
             static_cast<uint64_t>(maxRuntimeNanos),
             static_cast<uint64_t>(maxInterruptChecks),
             static_cast<uint64_t>(maxHostCalls),
-            static_cast<uint64_t>(maxHostOutputBytes),
-            1
+            static_cast<uint64_t>(maxHostOutputBytes)
         );
         instance->currentHostContext = nullptr;
         if (!executionSuspended(instance->context.lastStatus))
@@ -6212,7 +6210,7 @@ extern "C"
         const int executionStatus = lua_resume(instance->thread, nullptr, argumentCount);
         finishExecutionSegment(instance->thread, context);
         instance->currentHostContext = nullptr;
-        jobject result = finishExecution(env, *instance, executionStatus, -1, false);
+        jobject result = finishExecution(env, *instance, executionStatus, false);
         if (!executionSuspended(context.lastStatus))
             instance->activeOperation = ActiveOperation::None;
         if (result == nullptr)
@@ -6333,7 +6331,7 @@ extern "C"
         using namespace leawind::luau;
 
         auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        if (instance == nullptr || !instance->valid() || !instance->initialized)
+        if (instance == nullptr || !instance->valid() || instance->exportsRef == -1)
         {
             throwNativeException(env, "Script instance has no export table to call through");
             return nullptr;
@@ -6859,9 +6857,9 @@ extern "C"
             throwNativeException(env, "Script instance cannot bind exports in its current state");
             return -1;
         }
-        if (instance->lastResultRef == -1)
+        if (!instance->initialized)
             return 1;
-        if (index < 0 || index >= instance->lastResultCount)
+        if (instance->lastResultRef == -1 || index < 0 || index >= instance->lastResultCount)
             return 2;
 
         lua_State* thread = instance->thread;
@@ -6884,7 +6882,7 @@ extern "C"
         using namespace leawind::luau;
 
         auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        return instance != nullptr && instance->initialized ? JNI_TRUE : JNI_FALSE;
+        return instance != nullptr && instance->exportsRef != -1 ? JNI_TRUE : JNI_FALSE;
     }
 
 
@@ -7081,44 +7079,6 @@ extern "C"
         return result;
     }
 
-    jobjectArray collectCoverageOfTop(JNIEnv* env, lua_State* thread, int top);
-
-    jobjectArray coverageImpl(JNIEnv* env, jlong handle, jbyteArray moduleNameUtf8)
-    {
-        using namespace leawind::luau;
-
-        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        if (instance == nullptr || instance->faulted || instance->thread == nullptr)
-        {
-            throwNativeException(env, "Script instance cannot report coverage in its current state");
-            return nullptr;
-        }
-
-        const std::string moduleName = getUtf8Bytes(env, moduleNameUtf8);
-        if (env->ExceptionCheck())
-            return nullptr;
-
-        const JniSymbols* symbols = jniSymbols(env);
-        if (symbols == nullptr)
-            return nullptr;
-        const auto loaded = instance->moduleClosureRefs.find(moduleName);
-        if (loaded == instance->moduleClosureRefs.end())
-            return env->NewObjectArray(0, symbols->functionCoverage, nullptr);
-
-        lua_State* thread = instance->thread;
-        const int top = lua_gettop(thread);
-        lua_getref(thread, loaded->second);
-        if (!lua_isfunction(thread, -1))
-        {
-            lua_settop(thread, top);
-            throwNativeException(env, "Retained module root is not a Luau function");
-            return nullptr;
-        }
-        jobjectArray result = collectCoverageOfTop(env, thread, top);
-        lua_settop(thread, top);
-        return result;
-    }
-
     /**
      * Walks the coverage of the function at the top of the stack with lua_getcoverage, which is the
      * upstream call: it takes the function index the host holds a value for and reports every proto
@@ -7268,9 +7228,7 @@ extern "C"
         finishExecutionSegment(instance->thread, instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(
-            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
-        );
+        jobject result = finishExecution(env, *instance, executionStatus, operation != ActiveOperation::InvokeExport);
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->skipBreakpointOnce = false;
@@ -7343,9 +7301,7 @@ extern "C"
         finishExecutionSegment(instance->thread, instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(
-            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
-        );
+        jobject result = finishExecution(env, *instance, executionStatus, operation != ActiveOperation::InvokeExport);
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
@@ -7403,9 +7359,7 @@ extern "C"
         finishExecutionSegment(thread, instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(
-            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
-        );
+        jobject result = finishExecution(env, *instance, executionStatus, operation != ActiveOperation::InvokeExport);
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
@@ -7455,9 +7409,7 @@ extern "C"
         finishExecutionSegment(thread, instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(
-            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
-        );
+        jobject result = finishExecution(env, *instance, executionStatus, operation != ActiveOperation::InvokeExport);
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
@@ -8416,19 +8368,6 @@ extern "C"
             if (!env->ExceptionCheck())
                 throwNativeException(env, "Unknown native Luau failure");
         }
-    }
-
-    JNIEXPORT jobjectArray JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_coverage(JNIEnv* env, jclass, jlong handle, jbyteArray moduleNameUtf8)
-    {
-        using namespace leawind::luau;
-        return guardNativeCall<jobjectArray>(
-            env,
-            [&]()
-            {
-                return coverageImpl(env, handle, moduleNameUtf8);
-            }
-        );
     }
 
     JNIEXPORT jbyteArray JNICALL

@@ -48,6 +48,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       List<LuauValue> caught = completed(instance.invokeExport("caughtTable", List.of())).values();
       assertEquals(new LuauBoolean(false), caught.get(0));
@@ -62,6 +63,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       // The value is raised between two script frames, exactly where a message would get a
       // location prefix, so the exact comparison proves the value arrives as it was raised.
@@ -76,6 +78,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       List<LuauValue> caught =
           completed(instance.invokeExport("caughtMessage", List.of())).values();
@@ -92,6 +95,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       List<LuauValue> caught =
           completed(instance.invokeExport("caughtFunction", List.of())).values();
@@ -107,6 +111,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       List<LuauValue> caught =
           completed(instance.invokeExport("caughtMetatable", List.of())).values();
@@ -123,6 +128,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(received);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauBoolean(false)),
@@ -136,6 +142,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var failed =
           assertInstanceOf(
@@ -152,6 +159,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var exceeded =
           assertInstanceOf(
@@ -170,6 +178,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance(new InstanceConfig(16L * 1024 * 1024))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var exceeded =
           assertInstanceOf(
@@ -188,6 +197,7 @@ class HostErrorValuesTest {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       // Data a host raises into the script is output, so it cannot outgrow the budget by throwing.
       var exceeded =
@@ -229,7 +239,6 @@ class HostErrorValuesTest {
   private static HostModule hostModule(List<LuauValue> received) {
     return new HostModule(
         ERROR_NAME,
-        "1",
         DECLARATION,
         () ->
             LuauTable.of(

@@ -7,14 +7,30 @@ import java.util.Optional;
 /**
  * Wall-clock, safepoint, and host-boundary limits for one Luau invocation.
  *
+ * <p>The runtime and safepoint limits come from upstream. {@code maxRuntime} is the deadline the
+ * runtime compares against inside the {@code lua_Callbacks} interrupt hook, which upstream calls at
+ * every safepoint (loop back edges, calls, returns and collector steps), and {@code
+ * maxInterruptChecks} bounds how many of those safepoints one invocation may pass. Both end the
+ * running {@code lua_resume}, which upstream reports as a break.
+ *
+ * <p>{@code maxHostCalls} and {@code maxHostOutputBytes} are sandbox policy with no upstream
+ * counterpart: a Java host function is a C closure this runtime creates, so the runtime counts the
+ * calls a script makes into it and the bytes those calls emit, which keeps a script from spending
+ * the host's time or memory through them. The VM knows neither limit, and a VM with no host
+ * functions configured never approaches them.
+ *
  * <p>The default budget allows 250 milliseconds of runtime, one million interrupt checks, 10,000
  * host calls and 1 MiB of host output. A limit outside its range is rejected with an {@code
  * IllegalArgumentException}.
  *
- * @param maxRuntime the maximum wall-clock runtime, positive and at most one hour
- * @param maxInterruptChecks the maximum number of Luau interrupt checks, positive
- * @param maxHostCalls the maximum number of host calls, non-negative
- * @param maxHostOutputBytes the maximum number of bytes host functions may emit, non-negative
+ * @param maxRuntime the maximum wall-clock runtime, positive and at most one hour, enforced at the
+ *     upstream safepoints
+ * @param maxInterruptChecks the maximum number of upstream safepoints one invocation may pass,
+ *     positive
+ * @param maxHostCalls the maximum number of host calls, non-negative; a sandbox policy with no
+ *     upstream counterpart
+ * @param maxHostOutputBytes the maximum number of bytes host functions may emit, non-negative; a
+ *     sandbox policy with no upstream counterpart
  */
 public record ExecutionBudget(
     Duration maxRuntime, long maxInterruptChecks, long maxHostCalls, long maxHostOutputBytes) {
@@ -28,10 +44,13 @@ public record ExecutionBudget(
       new ExecutionBudget(Duration.ofMillis(250), 1_000_000, 10_000, 1024 * 1024);
 
   /**
-   * Creates a budget with the default host-boundary limits.
+   * Creates a budget with the default host-boundary policy limits.
+   *
+   * <p>Only the two limits upstream enforces are chosen by the caller; the host-call and
+   * host-output allowances keep the defaults.
    *
    * @param maxRuntime the maximum wall-clock runtime, positive and at most one hour
-   * @param maxInterruptChecks the maximum number of Luau interrupt checks, positive
+   * @param maxInterruptChecks the maximum number of upstream safepoints, positive
    * @throws IllegalArgumentException if a limit is out of range
    * @throws NullPointerException if {@code maxRuntime} is null
    */

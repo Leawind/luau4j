@@ -23,6 +23,7 @@ class InstanceGlobalAccessTest {
   void writesAGlobalTheScriptReads() {
     try (ScriptInstance instance = instance("return { read = function() return shared end }")) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       instance.setGlobal("shared", new LuauNumber(41));
 
@@ -56,6 +57,7 @@ class InstanceGlobalAccessTest {
         instance(
             "return { bang = function() error('bang') end, read = function() return kept end }")) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.setGlobal("kept", new LuauString("still here"));
 
       assertInstanceOf(
@@ -78,6 +80,7 @@ class InstanceGlobalAccessTest {
         };
     try (ScriptInstance instance = instance("return { poke = function() return notify() end }")) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       instance.setGlobal("notify", notify);
       assertEquals(
@@ -104,6 +107,7 @@ class InstanceGlobalAccessTest {
     try (ScriptInstance instance =
         instance("return { run = function() return coroutine.yield(1) end }")) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertInstanceOf(ExecutionResult.Yielded.class, instance.invokeExport("run", List.of()));
 
       assertThrows(
