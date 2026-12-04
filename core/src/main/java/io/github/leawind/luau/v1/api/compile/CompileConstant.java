@@ -7,8 +7,10 @@ import java.util.Objects;
 /**
  * The value holder a {@link LibraryMemberConstantCallback} fills in for one library member.
  *
- * <p>An instance is passed to the callback during compilation and is valid only until that call
- * returns. Calling a setter outside the callback fails with {@link IllegalStateException}.
+ * <p>An instance is passed to the callback during compilation and is valid only while that call
+ * runs: upstream owns the storage behind it for the duration of one callback invocation. Using it
+ * outside the callback, or in a later callback, fails with {@link IllegalStateException} instead of
+ * writing into storage the compiler has already left.
  */
 public final class CompileConstant {
   private final long handle;
@@ -71,12 +73,30 @@ public final class CompileConstant {
   }
 
   /**
-   * Sets the member to a string.
+   * Sets the member to the given bytes.
    *
-   * @param value the value; it may contain NUL and is copied before this method returns
+   * <p>The bytes are copied before this method returns. They may hold any value, including NUL and
+   * sequences that are not UTF-8, because upstream takes a length next to the pointer.
+   *
+   * @param value the bytes of the string
+   * @throws NullPointerException if {@code value} is null
+   */
+  public void string(byte[] value) {
+    Objects.requireNonNull(value, "value");
+    NativeBindings.setCompileConstantString(handle, value);
+  }
+
+  /**
+   * Sets the member to the UTF-8 encoding of a Java string.
+   *
+   * <p>This is the shorthand for a string a host writes literally; {@link #string(byte[])} is the
+   * entry for bytes that a Java string cannot hold.
+   *
+   * @param value the value
+   * @throws NullPointerException if {@code value} is null
    */
   public void string(String value) {
     Objects.requireNonNull(value, "value");
-    NativeBindings.setCompileConstantString(handle, value.getBytes(StandardCharsets.UTF_8));
+    string(value.getBytes(StandardCharsets.UTF_8));
   }
 }

@@ -135,7 +135,6 @@ class RuntimeBoundariesTest {
             Map.of(
                 "main",
                 """
-                --!nocheck
                 local saved
                 return {
                     save = function(value) saved = value end,
@@ -520,7 +519,6 @@ class RuntimeBoundariesTest {
             Map.of(
                 "main",
                 """
-                --!nocheck
                 local saved
                 return {
                     save = function(value) saved = value end,
@@ -554,7 +552,6 @@ class RuntimeBoundariesTest {
             Map.of(
                 "main",
                 """
-                --!nocheck
                 local saved
                 return {
                     churn = function()

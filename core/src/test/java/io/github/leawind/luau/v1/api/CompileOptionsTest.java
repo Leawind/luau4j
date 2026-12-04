@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.leawind.luau.v1.api.compile.CompileOptions;
 import io.github.leawind.luau.v1.api.compile.LibraryMemberTypeCallback;
 import io.github.leawind.luau.v1.api.debug.Breakpoint;
-import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
@@ -22,8 +21,6 @@ import org.junit.jupiter.api.Test;
 
 class CompileOptionsTest {
   private static final String CUSTOM_LIBRARY = "customlib";
-  private static final HostContract CUSTOM_CONTRACT =
-      HostContract.of(Map.of(CUSTOM_LIBRARY, "{ answer: number }"));
 
   private static final String LOOP_SOURCE =
       """
@@ -37,7 +34,7 @@ class CompileOptionsTest {
     CompileOptions options = CompileOptions.DEFAULT;
 
     assertEquals(1, options.optimizationLevel());
-    assertEquals(2, options.debugLevel());
+    assertEquals(1, options.debugLevel());
     assertEquals(0, options.typeInfoLevel());
     assertEquals(0, options.coverageLevel());
     assertEquals(Optional.empty(), options.vectorLib());
@@ -117,7 +114,6 @@ class CompileOptionsTest {
         LuauRuntime.compile(
             "options/fold-on",
             Map.of("options/fold-on", "return " + CUSTOM_LIBRARY + ".answer"),
-            CUSTOM_CONTRACT,
             foldingOptions);
     assertTrue(foldedCompilation.successful(), () -> foldedCompilation.diagnostics().toString());
     assertTrue(folded.contains(CUSTOM_LIBRARY + ".answer"), folded::toString);
@@ -143,7 +139,6 @@ class CompileOptionsTest {
         LuauRuntime.compile(
             "options/fold-off",
             Map.of("options/fold-off", "return " + CUSTOM_LIBRARY + ".answer"),
-            CUSTOM_CONTRACT,
             baselineOptions);
     assertTrue(
         baselineCompilation.successful(), () -> baselineCompilation.diagnostics().toString());
@@ -177,7 +172,6 @@ class CompileOptionsTest {
         LuauRuntime.compile(
             "options/types",
             Map.of("options/types", "return " + CUSTOM_LIBRARY + ".answer"),
-            CUSTOM_CONTRACT,
             options);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     assertTrue(requested.contains(CUSTOM_LIBRARY + ".answer"), requested::toString);
@@ -203,7 +197,6 @@ class CompileOptionsTest {
                 LuauRuntime.compile(
                     "options/type-throws",
                     Map.of("options/type-throws", "return " + CUSTOM_LIBRARY + ".answer"),
-                    CUSTOM_CONTRACT,
                     typeThrows));
     assertEquals("type callback failed", typeFailure.getMessage());
 
@@ -222,7 +215,6 @@ class CompileOptionsTest {
                 LuauRuntime.compile(
                     "options/constant-throws",
                     Map.of("options/constant-throws", "return " + CUSTOM_LIBRARY + ".answer"),
-                    CUSTOM_CONTRACT,
                     constantThrows));
     assertEquals("constant callback failed", constantFailure.getMessage());
   }

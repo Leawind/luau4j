@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.leawind.luau.v1.api.compile.CompileOptions;
 import io.github.leawind.luau.v1.api.debug.DebugFrame;
 import io.github.leawind.luau.v1.api.debug.DebugFrameInfo;
 import io.github.leawind.luau.v1.api.debug.DebugFunction;
@@ -416,7 +417,9 @@ class ScriptDebuggerInspectionTest {
   }
 
   private static CompiledChunk compile(String moduleName, String source) {
-    var compilation = LuauRuntime.compile(moduleName, source);
+    // The debugger reads local and upvalue names, which only debug level 2 emits.
+    var compilation =
+        LuauRuntime.compile(moduleName, source, CompileOptions.builder().debugLevel(2).build());
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     return compilation.chunk().orElseThrow();
   }

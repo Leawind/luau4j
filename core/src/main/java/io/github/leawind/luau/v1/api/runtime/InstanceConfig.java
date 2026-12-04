@@ -37,8 +37,8 @@ import java.util.Set;
  * {@code hostTablesReadonly} turns that off; the script always holds a copy of the table, so a
  * change it makes never reaches the Java object.
  *
- * <p>A global can be configured only when the host contract the program was compiled with declares
- * it; a name the contract does not declare is rejected instead of being pushed into the VM.
+ * <p>Every configured global is pushed into the VM under its name, the way upstream {@code
+ * lua_setglobal} does; the runtime keeps no list of names a global has to appear on.
  *
  * <p>The VM opens the standard libraries in {@code libraries} and no others. A closed library is
  * absent from the global table, so a script that reaches for it reads nil. {@code

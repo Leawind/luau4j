@@ -31,9 +31,7 @@ public final class NativeBindings {
 
   public static native String luauCommit();
 
-  public static native byte[] compile(byte[] chunkNameUtf8, byte[] sourceUtf8);
-
-  public static native byte[] compileWithOptions(
+  public static native NativeCompilationResult compileWithOptions(
       byte[] chunkNameUtf8,
       byte[] sourceUtf8,
       int optimizationLevel,
@@ -56,8 +54,15 @@ public final class NativeBindings {
       byte[][] moduleNamesUtf8,
       byte[][] sourcesUtf8,
       byte[][] hostModuleNamesUtf8,
+      byte[][] hostModuleDeclarationsUtf8,
       byte[][] globalNamesUtf8,
-      byte[][] globalTypeExprsUtf8);
+      byte[][] globalTypeExprsUtf8,
+      int mode,
+      int solverMode,
+      boolean runLintChecks,
+      double moduleTimeLimitSeconds,
+      boolean applyInternalLimitScaling,
+      int libraryMask);
 
   public static native NativeExecutionResult execute(
       byte[] rootModuleNameUtf8,
@@ -153,7 +158,7 @@ public final class NativeBindings {
   public static native void setCompileConstantVectord(
       long constantHandle, double x, double y, double z, double w);
 
-  public static native void setCompileConstantString(long constantHandle, byte[] valueUtf8);
+  public static native void setCompileConstantString(long constantHandle, byte[] valueBytes);
 
   public static native NativeDebugThread[] debugThreads(long handle);
 

@@ -5,7 +5,7 @@ import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeLuauException;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
-import io.github.leawind.luau.v1.api.host.HostContract;
+import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -31,13 +32,16 @@ public final class CompiledChunk implements AutoCloseable {
   private final byte[] rootModuleNameUtf8;
   private final byte[][] moduleNamesUtf8;
   private final Set<String> moduleNames;
-  private final HostContract contract;
+  private final List<HostModule> hostModules;
   private final Set<String> hostModuleNames;
   private final Map<String, String> hostModuleVersions;
   private byte[][] bytecodes;
 
   CompiledChunk(
-      String chunkName, byte[][] moduleNamesUtf8, byte[][] bytecodes, HostContract contract) {
+      String chunkName,
+      byte[][] moduleNamesUtf8,
+      byte[][] bytecodes,
+      List<HostModule> hostModules) {
     this.chunkName = Objects.requireNonNull(chunkName, "chunkName");
     this.rootModuleNameUtf8 = chunkName.getBytes(StandardCharsets.UTF_8);
     this.moduleNamesUtf8 = deepClone(moduleNamesUtf8, "moduleNamesUtf8");
@@ -50,15 +54,13 @@ public final class CompiledChunk implements AutoCloseable {
       names.add(new String(moduleName, StandardCharsets.UTF_8));
     }
     this.moduleNames = Set.copyOf(names);
-    this.contract = Objects.requireNonNull(contract, "contract");
+    this.hostModules = List.copyOf(Objects.requireNonNull(hostModules, "hostModules"));
     LinkedHashSet<String> hostNames = new LinkedHashSet<>();
     LinkedHashMap<String, String> hostVersions = new LinkedHashMap<>();
-    contract
-        .modules()
-        .forEach(module -> {
-          hostNames.add(module.name());
-          hostVersions.put(module.name(), module.interfaceVersion());
-        });
+    this.hostModules.forEach(module -> {
+      hostNames.add(module.name());
+      hostVersions.put(module.name(), module.interfaceVersion());
+    });
     this.hostModuleNames = Set.copyOf(hostNames);
     this.hostModuleVersions = Map.copyOf(hostVersions);
   }
@@ -163,7 +165,7 @@ public final class CompiledChunk implements AutoCloseable {
               rootModuleNameUtf8,
               moduleNamesUtf8,
               bytecodes,
-              NativeHostRegistry.create(contract.modules()),
+              NativeHostRegistry.create(hostModules),
               hostContext,
               budget.maxRuntimeNanos(),
               budget.maxInterruptChecks(),
@@ -192,14 +194,15 @@ public final class CompiledChunk implements AutoCloseable {
   /**
    * Creates an isolated VM with an explicit configuration.
    *
-   * <p>Every configured global has to be declared by the host contract the program was compiled
-   * against.
+   * <p>Every configured global is pushed into the fresh VM under the name it is keyed by, the way
+   * upstream {@code lua_setglobal} does, so the runtime accepts whatever the host configures and
+   * consults no other list of names. Declaring globals for a type check is a property of {@link
+   * LuauRuntime#typecheck}, not of running the program.
    *
    * @param config the configuration fixed for the lifetime of the instance
    * @return a new instance owned by the calling thread
    * @throws IllegalStateException if the chunk is closed
-   * @throws IllegalArgumentException if the configuration holds a global the contract does not
-   *     declare, or a global value that cannot cross the value boundary
+   * @throws IllegalArgumentException if a global value cannot cross the value boundary
    * @throws NullPointerException if {@code config} is null
    */
   public synchronized ScriptInstance createInstance(InstanceConfig config) {
@@ -207,13 +210,7 @@ public final class CompiledChunk implements AutoCloseable {
       throw new IllegalStateException("Compiled chunk is closed");
     }
     Objects.requireNonNull(config, "config");
-    for (String name : config.globals().keySet()) {
-      if (!contract.globalTypes().containsKey(name)) {
-        throw new IllegalArgumentException("Global is not declared by the host contract: " + name);
-      }
-    }
-    return new ScriptInstance(
-        rootModuleNameUtf8, moduleNamesUtf8, bytecodes, contract.modules(), config);
+    return new ScriptInstance(rootModuleNameUtf8, moduleNamesUtf8, bytecodes, hostModules, config);
   }
 
   /**

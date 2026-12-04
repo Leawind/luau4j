@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
 import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -73,8 +75,7 @@ class InstanceGlobalsTest {
                         return api.inner.x
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", API_TYPE)));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -88,26 +89,26 @@ class InstanceGlobalsTest {
   }
 
   @Test
-  void readingAnUndeclaredGlobalIsACompileError() {
-    var compilation =
-        LuauRuntime.compile(
-            "main",
-            Map.of("main", "return { get = function(): any return oops end }"),
-            HostContract.of(Map.of("api", API_TYPE)));
-    assertFalse(compilation.successful());
+  void anUndeclaredGlobalStopsTheTypeCheckButNotTheCompilation() {
+    Map<String, String> sources =
+        Map.of("main", "return { get = function(): any return oops end }");
+
+    var compilation = LuauRuntime.compile("main", sources);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    var check = LuauRuntime.typecheck("main", sources, HostContract.of(Map.of("api", API_TYPE)));
+    assertFalse(check.successful());
     assertTrue(
-        compilation.diagnostics().stream()
+        check.diagnostics().stream()
             .anyMatch(diagnostic -> diagnostic.message().contains("Unknown global 'oops'")),
-        () -> compilation.diagnostics().toString());
+        check::toString);
   }
 
   @Test
   void declaredGlobalWithoutAValueReadsNil() {
     var compilation =
         LuauRuntime.compile(
-            "main",
-            Map.of("main", "return { get = function(): any return api end }"),
-            HostContract.of(Map.of("api", API_TYPE)));
+            "main", Map.of("main", "return { get = function(): any return api end }"));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -118,17 +119,17 @@ class InstanceGlobalsTest {
   }
 
   @Test
-  void configuringAGlobalTheContractDoesNotDeclareFails() {
+  void aVmAcceptsAGlobalNoContractDeclares() {
     var compilation =
         LuauRuntime.compile(
-            "main", Map.of("main", "return {}"), HostContract.of(Map.of("api", API_TYPE)));
+            "main", Map.of("main", "return { get = function(): any return other end }"));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
-    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
-      var config = new InstanceConfig(MEMORY, Map.of("other", new LuauNumber(1)));
-      var failure =
-          assertThrows(IllegalArgumentException.class, () -> chunk.createInstance(config));
-      assertTrue(failure.getMessage().contains("other"), failure::getMessage);
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance =
+            chunk.createInstance(new InstanceConfig(MEMORY, Map.of("other", new LuauNumber(1))))) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(new LuauNumber(1), completed(instance.invokeExport("get", List.of())));
     }
   }
 
@@ -146,8 +147,7 @@ class InstanceGlobalsTest {
                         return true
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ x: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -173,7 +173,6 @@ class InstanceGlobalsTest {
             Map.of(
                 "main",
                 """
-                --!nocheck
                 return {
                     shadow = function(): number
                         counter = 1
@@ -183,8 +182,7 @@ class InstanceGlobalsTest {
                         return _G.counter
                     end,
                 }
-                """),
-            HostContract.of(Map.of("counter", "number")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -214,8 +212,7 @@ class InstanceGlobalsTest {
                         return true
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ value: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -256,8 +253,7 @@ class InstanceGlobalsTest {
                         return api.ping(7)
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ ping: (number) -> number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -284,8 +280,7 @@ class InstanceGlobalsTest {
                         return _G["api.v1"].ping()
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api.v1", "{ ping: () -> number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -311,8 +306,7 @@ class InstanceGlobalsTest {
                         return list[1].ping()
                     end,
                 }
-                """),
-            HostContract.of(Map.of("list", "{ { ping: () -> number } }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -356,11 +350,7 @@ class InstanceGlobalsTest {
                     end,
                 }
                 """),
-            HostContract.of(
-                Map.of(
-                    "a", "{ x: number, bump: () -> number }",
-                    "b", "{ y: number, bump: () -> number }"),
-                host));
+            List.of(host));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -386,8 +376,7 @@ class InstanceGlobalsTest {
                         return true
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ x: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -416,8 +405,7 @@ class InstanceGlobalsTest {
                         return api.x
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ x: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -458,8 +446,7 @@ class InstanceGlobalsTest {
                         return api.ping()
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ ping: () -> number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -490,8 +477,7 @@ class InstanceGlobalsTest {
                         return total.x + total.y + total.z
                     end,
                 }
-                """),
-            HostContract.of(Map.of("origin", "vector", "offset", "vector")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -520,8 +506,7 @@ class InstanceGlobalsTest {
                         return _G.api
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api", "{ value: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -550,8 +535,7 @@ class InstanceGlobalsTest {
                         return _G["api.v1"]
                     end,
                 }
-                """),
-            HostContract.of(Map.of("api.v1", "{ x: number }")));
+                """));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -578,20 +562,22 @@ class InstanceGlobalsTest {
                     (HostFunction)
                         (context, arguments) ->
                             List.of(LuauTable.of(Map.of("x", new LuauNumber(1))))));
-    var compilation =
-        LuauRuntime.compile(
+    Map<String, String> sources =
+        Map.of(
             "main",
-            Map.of(
-                "main",
-                """
-                local host = require("cast/api")
-                return {
-                    run = function(): number
-                        return cast.x + host.get().x
-                    end,
-                }
-                """),
-            HostContract.of(Map.of("cast", "Api"), host));
+            """
+            local host = require("cast/api")
+            return {
+                run = function(): number
+                    return cast.x + host.get().x
+                end,
+            }
+            """);
+    var check =
+        LuauRuntime.typecheck("main", sources, HostContract.of(Map.of("cast", "Api"), host));
+    assertTrue(check.successful(), () -> check.diagnostics().toString());
+
+    var compilation = LuauRuntime.compile("main", sources, List.of(host));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
@@ -605,17 +591,45 @@ class InstanceGlobalsTest {
   }
 
   @Test
-  void invalidGlobalTypeFailsCompilation() {
-    var compilation =
-        LuauRuntime.compile(
+  void anInvalidGlobalTypeFailsTheTypeCheckAtTheDefinitionFile() {
+    var check =
+        LuauRuntime.typecheck(
             "main", Map.of("main", "return {}"), HostContract.of(Map.of("api", "NoSuchType")));
-    assertFalse(compilation.successful());
-    String messages =
-        compilation.diagnostics().stream()
-            .map(diagnostic -> diagnostic.message())
-            .reduce("", (left, right) -> left + right + "\n");
-    assertTrue(messages.contains("Global api cannot be declared"), messages);
-    assertTrue(messages.contains("Unknown type 'NoSuchType'"), messages);
+
+    assertFalse(check.successful());
+    CompilationDiagnostic diagnostic = check.diagnostics().get(0);
+    assertEquals(CompilationDiagnostic.Stage.TYPE, diagnostic.stage());
+    assertEquals("@host-global/api", diagnostic.moduleName());
+    assertEquals(Optional.of("TypeError"), diagnostic.code());
+    assertTrue(diagnostic.message().contains("Unknown type 'NoSuchType'"), diagnostic::message);
+    assertEquals(1, diagnostic.sourceRange().startLine());
+  }
+
+  @Test
+  void aHostAliasThatShadowsABuiltinIsReportedAsAWarning() {
+    HostModule host =
+        new HostModule(
+            "shadow/api",
+            "1",
+            """
+            export type string = { value: number }
+            return (nil :: any) :: { get: () -> string }
+            """,
+            () -> LuauTable.of("get", (HostFunction) (context, arguments) -> List.of()));
+
+    var check =
+        LuauRuntime.typecheck(
+            "main", Map.of("main", "return {}"), HostContract.of(Map.of("api", "string"), host));
+
+    assertTrue(check.successful(), () -> check.diagnostics().toString());
+    CompilationDiagnostic warning =
+        check.diagnostics().stream()
+            .filter(diagnostic -> diagnostic.severity() == CompilationDiagnostic.Severity.WARNING)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(check.diagnostics().toString()));
+    assertEquals("shadow/api", warning.moduleName());
+    assertEquals(1, warning.sourceRange().startLine());
+    assertTrue(warning.message().contains("'string'"), warning::message);
   }
 
   @Test
@@ -661,9 +675,7 @@ class InstanceGlobalsTest {
   void globalsBeyondTheValueBoundaryFailInstanceCreation() {
     var compilation =
         LuauRuntime.compile(
-            "main",
-            Map.of("main", "return { get = function(): any return api end }"),
-            HostContract.of(Map.of("api", "string")));
+            "main", Map.of("main", "return { get = function(): any return api end }"));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
       var config =
@@ -676,9 +688,7 @@ class InstanceGlobalsTest {
   void aGlobalCanBeABareHostFunction() {
     var compilation =
         LuauRuntime.compile(
-            "main",
-            Map.of("main", "return { greet = function(): string return greeting() end }"),
-            HostContract.of(Map.of("greeting", "() -> string")));
+            "main", Map.of("main", "return { greet = function(): string return greeting() end }"));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     HostFunction greeting = (context, arguments) -> List.of(new LuauString("hello"));
 

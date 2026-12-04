@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.leawind.luau.v1.api.compile.TypeCheckOptions;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostCallException;
+import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
@@ -27,6 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class HostModulesTest {
+  /** The mode a check has to run in to report a value of the wrong type. */
+  private static final TypeCheckOptions STRICT =
+      TypeCheckOptions.builder().mode(TypeCheckOptions.Mode.STRICT).build();
+
   private static final String HOST_NAME = "test/host@1";
   private static final String HOST_DECLARATION =
       """
@@ -240,26 +246,32 @@ class HostModulesTest {
   @Test
   void hostDeclarationsAreTypeCheckedAndGrantsAreExplicit() {
     HostModule host = statefulHostModule(new AtomicInteger());
-    var wrongType =
-        LuauRuntime.compile(
+    Map<String, String> wrongTypeSource =
+        Map.of(
             "main",
-            Map.of(
-                "main",
-                """
-                local host = require("test/host@1")
-                local value: string = host.next()
-                return value
-                """),
-            List.of(host));
+            """
+            local host = require("test/host@1")
+            local value: string = host.next()
+            return value
+            """);
+    var wrongType = LuauRuntime.typecheck("main", wrongTypeSource, HostContract.of(host), STRICT);
     assertFalse(wrongType.successful());
     assertTrue(
         wrongType.diagnostics().stream()
-            .anyMatch(diagnostic -> diagnostic.message().contains("string")));
+            .anyMatch(diagnostic -> diagnostic.message().contains("string")),
+        wrongType::toString);
 
     var missingGrant =
-        LuauRuntime.compile("main", Map.of("main", "return require(\"test/host@1\")"));
+        LuauRuntime.typecheck(
+            "main", Map.of("main", "return require(\"test/host@1\")"), HostContract.of(), STRICT);
     assertFalse(missingGrant.successful());
+    assertTrue(
+        missingGrant.diagnostics().stream()
+            .anyMatch(diagnostic -> diagnostic.message().contains(HOST_NAME)),
+        missingGrant::toString);
 
+    // The host declaration is not part of compiling, so the same program compiles either way.
+    assertTrue(LuauRuntime.compile("main", wrongTypeSource, List.of(host)).successful());
     assertThrows(
         IllegalArgumentException.class,
         () ->

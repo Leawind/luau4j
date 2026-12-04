@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
+import io.github.leawind.luau.v1.api.compile.TypeCheckOptions;
+import io.github.leawind.luau.v1.api.host.HostContract;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
@@ -19,6 +21,9 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class LuauModulesTest {
+  /** The mode a check has to run in to report an annotated local that receives the wrong type. */
+  private static final TypeCheckOptions STRICT =
+      TypeCheckOptions.builder().mode(TypeCheckOptions.Mode.STRICT).build();
 
   @Test
   void executesTransitiveModulesWithPerInstanceCaching() {
@@ -90,42 +95,46 @@ class LuauModulesTest {
 
   @Test
   void attributesDependencyTypeErrorsToTheirModule() {
-    var compilation =
-        LuauRuntime.compile(
+    Map<String, String> sources =
+        Map.of(
             "main",
-            Map.of(
-                "main",
-                "return require(\"broken\")",
-                "broken",
-                """
-                local value: number = "wrong"
-                return value
-                """));
+            "return require(\"broken\")",
+            "broken",
+            """
+            local value: number = "wrong"
+            return value
+            """);
 
-    assertFalse(compilation.successful());
+    var check = LuauRuntime.typecheck("main", sources, HostContract.of(), STRICT);
+
+    assertFalse(check.successful());
     assertTrue(
-        compilation.diagnostics().stream()
+        check.diagnostics().stream()
             .anyMatch(diagnostic ->
                 diagnostic.stage() == CompilationDiagnostic.Stage.TYPE
                     && diagnostic.moduleName().equals("broken")
-                    && diagnostic.message().contains("number")));
+                    && diagnostic.message().contains("number")),
+        check::toString);
   }
 
   @Test
   void rejectsUnknownAndStaticallyCyclicDependencies() {
-    var missing = LuauRuntime.compile("main", Map.of("main", "return require(\"not-registered\")"));
+    Map<String, String> missingSources = Map.of("main", "return require(\"not-registered\")");
+    var missing = LuauRuntime.typecheck("main", missingSources, HostContract.of(), STRICT);
     assertFalse(missing.successful());
     assertTrue(
         missing.diagnostics().stream()
-            .anyMatch(diagnostic -> diagnostic.message().contains("not-registered")));
+            .anyMatch(diagnostic -> diagnostic.message().contains("not-registered")),
+        missing::toString);
 
-    var cyclic =
-        LuauRuntime.compile(
-            "A", Map.of("A", "return require(\"B\")", "B", "return require(\"A\")"));
+    Map<String, String> cyclicSources =
+        Map.of("A", "return require(\"B\")", "B", "return require(\"A\")");
+    var cyclic = LuauRuntime.typecheck("A", cyclicSources, HostContract.of(), STRICT);
     assertFalse(cyclic.successful());
     assertTrue(
         cyclic.diagnostics().stream()
-            .anyMatch(diagnostic -> diagnostic.message().toLowerCase().contains("cyclic")));
+            .anyMatch(diagnostic -> diagnostic.message().toLowerCase().contains("cyclic")),
+        cyclic::toString);
   }
 
   @Test

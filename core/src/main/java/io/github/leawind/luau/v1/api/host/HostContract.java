@@ -7,18 +7,23 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * The host-provided part of a program's interface: the modules it may require and the globals it
- * may read.
+ * The host-provided part of a program's interface as the type checker sees it: the modules it may
+ * require and the type of every global it may read.
  *
- * <p>A contract is fixed when a program is compiled, because type checking happens there, while the
- * values behind its globals are fixed per VM through {@link
- * io.github.leawind.luau.v1.api.runtime.InstanceConfig}. The two are aligned by name: a VM may
- * configure a global only when the contract declares it.
+ * <p>A contract is the input of {@link io.github.leawind.luau.v1.api.LuauRuntime#typecheck} and
+ * nothing else. Compiling the same sources needs the host modules, because their factories back the
+ * {@code require} calls, but it does not consult the declared types; a VM accepts every global its
+ * {@link io.github.leawind.luau.v1.api.runtime.InstanceConfig} configures, declared here or not. A
+ * host therefore asks for a contract when it wants a check, not to make a program run.
  *
  * <p>A global type is a Luau type expression such as {@code "{ x: number }"} or {@code "(message:
  * string) -> ()"}, resolved against the type aliases the host modules export. A name that is not a
  * Luau identifier cannot be declared, so scripts reach it through the global table and read it as
  * {@code any}.
+ *
+ * <p>A type alias becomes global, so a name a builtin already uses keeps its builtin meaning and a
+ * name an earlier host module in {@code modules} declares keeps that declaration. Either way the
+ * check reports the ignored alias as a warning, located at the declaration it came from.
  *
  * @param modules the host modules the program may require
  * @param globalTypes the Luau type of every global the program may read, keyed by its name
