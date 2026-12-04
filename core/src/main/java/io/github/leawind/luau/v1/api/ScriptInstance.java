@@ -116,10 +116,9 @@ public final class ScriptInstance implements AutoCloseable {
       ++globalIndex;
     }
     NativeValueCodec.requireWithinBoundary(globalValueList);
-    // Globals are host configuration, so they are encoded once here; no VM exists yet, which is also
-    // why a handle cannot be one.
-    this.globalValues =
-        NativeValueCodec.toNativeValues(globalValueList, HandleRegistry.detached());
+    // Globals are host configuration, so they are encoded once here; no VM exists yet, which is
+    // also why a handle cannot be one.
+    this.globalValues = NativeValueCodec.toNativeValues(globalValueList, HandleRegistry.detached());
 
     int extensionCount = 0;
     for (Map<String, LuauMember> members : config.libraryExtensions().values()) {
@@ -529,7 +528,7 @@ public final class ScriptInstance implements AutoCloseable {
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult call(
-      LuauValue callable, List<? extends LuauMember> arguments) {
+      LuauMember callable, List<? extends LuauMember> arguments) {
     return call(callable, arguments, HostCallContext.empty(), ExecutionBudget.DEFAULT);
   }
 
@@ -542,7 +541,7 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    */
   public synchronized ExecutionResult call(
-      LuauValue callable, List<? extends LuauMember> arguments, ExecutionBudget budget) {
+      LuauMember callable, List<? extends LuauMember> arguments, ExecutionBudget budget) {
     return call(callable, arguments, HostCallContext.empty(), budget);
   }
 
@@ -555,7 +554,7 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    */
   public synchronized ExecutionResult call(
-      LuauValue callable, List<? extends LuauMember> arguments, HostCallContext hostContext) {
+      LuauMember callable, List<? extends LuauMember> arguments, HostCallContext hostContext) {
     return call(callable, arguments, hostContext, ExecutionBudget.DEFAULT);
   }
 
@@ -570,7 +569,7 @@ public final class ScriptInstance implements AutoCloseable {
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult call(
-      LuauValue callable,
+      LuauMember callable,
       List<? extends LuauMember> arguments,
       HostCallContext hostContext,
       ExecutionBudget budget) {
@@ -578,7 +577,7 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   private ExecutionResult callInternal(
-      LuauValue callable,
+      LuauMember callable,
       List<? extends LuauMember> arguments,
       HostCallContext hostContext,
       ExecutionBudget budget) {

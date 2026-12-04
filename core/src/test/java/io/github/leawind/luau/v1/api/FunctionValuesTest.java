@@ -108,6 +108,21 @@ class FunctionValuesTest {
   }
 
   @Test
+  void theHostCallsAHostFunctionByValue() {
+    HostFunction doubled =
+        (context, arguments) ->
+            List.of(new LuauNumber(((LuauNumber) arguments.get(0)).value() * 2));
+
+    try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), "return {}");
+        ScriptInstance instance = chunk.createInstance()) {
+      completed(instance.initialize());
+      assertEquals(
+          List.of(new LuauNumber(12)),
+          completed(instance.call(doubled, List.of(new LuauNumber(6)))).values());
+    }
+  }
+
+  @Test
   void aHostFunctionCallsAScriptFunctionThroughItsHandle() {
     try (CompiledChunk chunk = compile(exports(new AtomicReference<>()), applyProgram());
         ScriptInstance instance = chunk.createInstance()) {

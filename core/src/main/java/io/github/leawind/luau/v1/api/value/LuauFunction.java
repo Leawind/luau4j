@@ -52,7 +52,7 @@ public final class LuauFunction implements LuauHandle {
   /**
    * Calls this function from outside a running invocation.
    *
-   * <p>This is the same operation as {@link ScriptInstance#call(LuauValue, List)} with this handle
+   * <p>This is the same operation as {@link ScriptInstance#call(LuauMember, List)} with this handle
    * as the callable, so the instance has to be idle on its owner thread.
    *
    * @param arguments the arguments to pass, in order

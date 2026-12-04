@@ -422,7 +422,9 @@ class HostValuesTest {
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { take: (any) -> any }",
-                () -> LuauTable.of("take", (HostFunction) (context, arguments) -> List.copyOf(arguments)),
+                () ->
+                    LuauTable.of(
+                        "take", (HostFunction) (context, arguments) -> List.copyOf(arguments)),
                 """
                 local host = require("test/values@1")
                 return {

@@ -2884,7 +2884,6 @@ bool applyLibraryExtensions(
         }
         lua_setfield(instance.globalState.get(), libraryIndex, memberName.c_str());
         lua_pop(instance.globalState.get(), 1);
-
     }
     return true;
 }
