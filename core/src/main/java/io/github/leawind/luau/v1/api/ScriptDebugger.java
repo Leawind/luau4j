@@ -676,9 +676,10 @@ public final class ScriptDebugger {
   }
 
   /**
-   * Discards the paused invocation and faults the instance.
+   * Discards the paused invocation.
    *
-   * <p>Only resetting or closing the instance remains possible afterwards.
+   * <p>The invocation ends as {@link ExecutionResult.Terminated}; the instance keeps its VM, so the
+   * next invocation runs normally.
    *
    * @return a result that reports the termination
    * @throws IllegalStateException if the instance is closed, faulted, executing or not paused, or a
