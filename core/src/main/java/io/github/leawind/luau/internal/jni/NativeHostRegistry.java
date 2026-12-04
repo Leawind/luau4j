@@ -4,6 +4,8 @@ import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
+import io.github.leawind.luau.v1.api.value.HandleRegistry;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.ByteBuffer;
@@ -31,6 +33,7 @@ public final class NativeHostRegistry {
   private static final int VALUE_LIMIT = 3;
 
   private final Map<String, LuauTable> moduleExports;
+  private HandleRegistry references;
 
   private NativeHostRegistry(Map<String, LuauTable> moduleExports) {
     this.moduleExports = Map.copyOf(moduleExports);
@@ -52,9 +55,33 @@ public final class NativeHostRegistry {
     return new NativeHostRegistry(moduleExports);
   }
 
-  /** Called by JNI. Returns null when the module is not registered. */
-  public LuauTable exports(byte[] moduleNameUtf8) {
-    return moduleExports.get(decodeUtf8(moduleNameUtf8, "module name"));
+  /**
+   * Binds the reference registry of the VM this registry serves.
+   *
+   * <p>Handles decoded from arguments and handles a host function returns are resolved through it.
+   * The instance binds the current VM's registry once it exists.
+   *
+   * @param references the reference registry of the current VM
+   */
+  public void bindReferences(HandleRegistry references) {
+    this.references = Objects.requireNonNull(references, "references");
+  }
+
+  /**
+   * Encodes the exports of one host module for the VM that requires it.
+   *
+   * <p>Called by JNI. The table is encoded the same way every other host value is, so a module
+   * export carries host functions, nested tables and metatables exactly as an argument does.
+   *
+   * @param moduleNameUtf8 the module name
+   * @return the encoded export table, or null when the module is not registered
+   */
+  public NativeValue exports(byte[] moduleNameUtf8) {
+    LuauTable exports = moduleExports.get(decodeUtf8(moduleNameUtf8, "module name"));
+    if (exports == null) {
+      return null;
+    }
+    return NativeValueCodec.toNativeValues(List.of(exports), references)[0];
   }
 
   /** Called by JNI. All Java failures are converted before returning to native code. */
@@ -65,14 +92,16 @@ public final class NativeHostRegistry {
     List<LuauValue> decoded;
     try {
       decoded =
-          NativeValueCodec.fromNativeValues(Objects.requireNonNull(arguments, "host arguments"));
+          NativeValueCodec.fromNativeValues(
+              Objects.requireNonNull(arguments, "host arguments"),
+              Objects.requireNonNull(references, "reference registry"));
     } catch (IllegalArgumentException exception) {
       LOGGER.log(System.Logger.Level.ERROR, "Host argument boundary rejected a value", exception);
       return failure(VALUE_LIMIT, "Host value boundary limit exceeded", 0);
     }
 
     long outputBefore = context.outputBytes();
-    List<LuauValue> returned;
+    List<LuauMember> returned;
     try {
       returned =
           List.copyOf(
@@ -84,7 +113,7 @@ public final class NativeHostRegistry {
       NativeValue errorValue = null;
       LuauValue payload = exception.errorValue().orElse(null);
       if (payload != null) {
-        errorValue = encodeErrorValue(payload);
+        errorValue = encodeErrorValue(payload, references);
         if (errorValue != null) {
           outputBytes = addSaturated(outputBytes, NativeValueCodec.outputBytes(List.of(payload)));
         }
@@ -103,13 +132,17 @@ public final class NativeHostRegistry {
 
     long outputBytes = outputDelta(context, outputBefore);
     try {
-      NativeValue[] nativeValues = NativeValueCodec.toNativeValues(returned);
+      NativeValue[] nativeValues = NativeValueCodec.toNativeValues(returned, references);
       long payloadBytes = NativeValueCodec.outputBytes(returned);
       outputBytes = addSaturated(outputBytes, payloadBytes);
       return new NativeHostCallResult(COMPLETED, nativeValues, null, outputBytes);
     } catch (IllegalArgumentException exception) {
       LOGGER.log(System.Logger.Level.ERROR, "Host return boundary rejected a value", exception);
       return failure(VALUE_LIMIT, "Host value boundary limit exceeded", outputBytes);
+    } catch (IllegalStateException exception) {
+      LOGGER.log(
+          System.Logger.Level.ERROR, "Host return carried an unusable Luau handle", exception);
+      return failure(INTERNAL_FAILURE, "Host function failed internally", outputBytes);
     }
   }
 
@@ -130,9 +163,9 @@ public final class NativeHostRegistry {
    * or that breaks a boundary limit, falls back to the message, so the script still observes a
    * failure; the reason it could not be raised stays on the Java side.
    */
-  private static NativeValue encodeErrorValue(LuauValue errorValue) {
+  private static NativeValue encodeErrorValue(LuauValue errorValue, HandleRegistry references) {
     try {
-      return NativeValueCodec.toNativeErrorValue(errorValue);
+      return NativeValueCodec.toNativeErrorValue(errorValue, references);
     } catch (IllegalArgumentException exception) {
       LOGGER.log(
           System.Logger.Level.WARNING,

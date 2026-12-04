@@ -1,10 +1,12 @@
 package io.github.leawind.luau.v1.api.value;
 
 /**
- * A UTF-8 Luau string accepted by the safe Java API.
+ * A Luau string whose bytes are text.
  *
- * <p>The text has to be well-formed UTF-16 so that it can be encoded as UTF-8 without loss; a null
- * value or text containing an unpaired surrogate is rejected.
+ * <p>A Luau string is a byte string, so the host represents one whose bytes are valid UTF-8 as this
+ * type and every other string as {@link LuauByteString}. The text has to be well-formed UTF-16 so
+ * that it can be encoded as UTF-8 without loss; a null value or text containing an unpaired
+ * surrogate is rejected.
  *
  * @param value the string contents, in well-formed UTF-16
  */

@@ -20,10 +20,11 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class HostCallContext {
   private final Map<Class<?>, Object> capabilities;
-  private final AtomicLong outputBytes = new AtomicLong();
+  private final AtomicLong outputBytes;
 
   private HostCallContext(Map<Class<?>, Object> capabilities) {
     this.capabilities = Map.copyOf(capabilities);
+    this.outputBytes = new AtomicLong();
   }
 
   /**

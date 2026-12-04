@@ -9,6 +9,7 @@ import io.github.leawind.luau.v1.api.debug.StackFrame;
 import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionMetrics;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,7 +20,26 @@ import java.util.Optional;
 public final class NativeResultDecoder {
   private NativeResultDecoder() {}
 
+  /**
+   * Decodes a result that carries no handle, which a one-shot execution that closed its VM
+   * produces.
+   *
+   * @param result the native result
+   * @return the decoded result
+   */
   public static ExecutionResult decodeExecutionResult(NativeExecutionResult result) {
+    return decodeExecutionResult(result, null);
+  }
+
+  /**
+   * Decodes a result.
+   *
+   * @param result the native result
+   * @param handles the reference registry of the VM that produced it, or null when that VM is gone
+   * @return the decoded result
+   */
+  public static ExecutionResult decodeExecutionResult(
+      NativeExecutionResult result, HandleRegistry handles) {
     ExecutionMetrics metrics =
         new ExecutionMetrics(
             Duration.ofNanos(result.elapsedNanos()),
@@ -32,11 +52,11 @@ public final class NativeResultDecoder {
         result.messageUtf8() == null
             ? ""
             : new String(result.messageUtf8(), StandardCharsets.UTF_8);
-    Optional<ErrorValue> errorValue = decodeErrorValue(result.errorValue());
+    Optional<ErrorValue> errorValue = decodeErrorValue(result.errorValue(), handles);
     return switch (result.status()) {
       case 0 ->
           new ExecutionResult.Completed(
-              NativeValueCodec.fromNativeValues(result.values()), metrics);
+              NativeValueCodec.fromNativeValues(result.values(), handles), metrics);
       case 1 -> new ExecutionResult.RuntimeFailed(message, errorValue, metrics);
       case 2 ->
           new ExecutionResult.LimitExceeded(
@@ -60,24 +80,33 @@ public final class NativeResultDecoder {
       case 9 -> new ExecutionResult.Paused(decodePauseInfo(result.pauseInfo()), metrics);
       case 10 -> new ExecutionResult.Terminated(message, metrics);
       case 11 ->
-          new ExecutionResult.Yielded(NativeValueCodec.fromNativeValues(result.values()), metrics);
+          new ExecutionResult.Yielded(
+              NativeValueCodec.fromNativeValues(result.values(), handles), metrics);
       default -> throw new LinkageError("Unknown native execution status: " + result.status());
     };
   }
 
   /**
-   * Decodes the error value Luau raised.
+   * Decodes the error value of a callback, which carries no VM.
+   *
+   * <p>An error value is plain data, so the decode needs no reference registry and never produces a
+   * handle.
    *
    * @param nativeError the encoded error value, or null when the failure carried none
-   * @return the error value, empty when the failure carried none
+   * @return the error value, or empty when there is none
    */
   public static Optional<ErrorValue> decodeErrorValue(NativeErrorValue nativeError) {
+    return decodeErrorValue(nativeError, null);
+  }
+
+  public static Optional<ErrorValue> decodeErrorValue(
+      NativeErrorValue nativeError, HandleRegistry handles) {
     if (nativeError == null) {
       return Optional.empty();
     }
     NativeValue value = nativeError.value();
     if (value != null) {
-      return Optional.of(new ErrorValue.Data(NativeValueCodec.fromNativeValue(value)));
+      return Optional.of(new ErrorValue.Data(NativeValueCodec.fromNativeValue(value, handles)));
     }
     byte[] typeUtf8 = nativeError.luauTypeUtf8();
     if (typeUtf8 == null) {

@@ -28,8 +28,8 @@ public sealed interface ErrorValue permits ErrorValue.Data, ErrorValue.Opaque {
   }
 
   /**
-   * An error value that cannot cross the boundary by value: a function, a thread, a userdata, a
-   * table that carries a metatable, or a value beyond the transfer bounds of {@link LuauValue}.
+   * An error value that has no data representation: a function, a thread, a userdata, a table that
+   * carries a metatable, or a value beyond the transfer bounds of {@link LuauValue}.
    *
    * @param luauType the Luau type name of the error value, as {@code lua_typename} reports it
    */

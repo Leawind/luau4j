@@ -13,13 +13,14 @@ import io.github.leawind.luau.v1.api.compile.TypeCheckOptions;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
+import io.github.leawind.luau.v1.api.value.LuauTableRef;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.io.IOException;
 import java.io.InputStream;
@@ -462,16 +463,20 @@ class LuauRuntimeTest {
                 "键😀\0",
                 new LuauString("值😀"),
                 "items",
-                new LuauArray(
+                LuauTable.sequence(
                     List.of(new LuauNumber(1), new LuauBoolean(false), new LuauString(""))),
                 "empty",
                 new LuauBuffer(new byte[0]),
                 "emptyArray",
-                new LuauArray(List.of()),
+                LuauTable.sequence(List.of()),
                 "emptyTable",
                 LuauTable.of(Map.of()),
-                "arrayWithNil",
-                new LuauArray(List.of(LuauNil.INSTANCE, new LuauString("after nil"))),
+                "mixedKeys",
+                LuauTable.builder()
+                    .field("name", new LuauString("mixed"))
+                    .entry(new LuauNumber(7), new LuauBoolean(true))
+                    .entry(new LuauBoolean(false), new LuauString("boolean key"))
+                    .build(),
                 "payload",
                 new LuauBuffer(new byte[] {0, 1, -1})));
 
@@ -494,7 +499,7 @@ class LuauRuntimeTest {
                       "键😀",
                       new LuauString("值"),
                       "items",
-                      new LuauArray(
+                      LuauTable.sequence(
                           List.of(new LuauNumber(1), new LuauBoolean(true), new LuauString(""))),
                       "payload",
                       new LuauBuffer(new byte[] {0, 'L', 'u', 'a', 'u'})))),
@@ -503,33 +508,75 @@ class LuauRuntimeTest {
   }
 
   @Test
-  void rejectsUnsafeAndCyclicReturnValuesAsStructuredFailures() {
+  void aStringOfBytesWithoutTextCrossesAsAByteString() {
+    var compilation =
+        LuauRuntime.compile(
+            "binary-string",
+            """
+            --!nocheck
+            return {run = function()
+                return string.char(255, 0, 128)
+            end}
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var completed =
+          assertInstanceOf(
+              ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
+      assertEquals(
+          List.of(new LuauByteString(new byte[] {(byte) 0xff, 0, (byte) 0x80})),
+          completed.values());
+    }
+  }
+
+  @Test
+  void rejectsReturnValuesThatHaveNoRepresentation() {
     assertStructuredValueFailure(
-        "invalid-key",
+        "thread-key",
         """
         return {run = function()
-            return {[true] = "not allowed"}
+            return {[coroutine.running()] = "not allowed"}
         end}
         """,
-        "key type");
-    assertStructuredValueFailure(
-        "cyclic-table",
-        """
-        return {run = function()
-            local value = {}
-            value.self = value
-            return value
-        end}
-        """,
-        "Cyclic");
-    assertStructuredValueFailure(
-        "invalid-utf8",
-        """
-        return {run = function()
-            return string.char(255)
-        end}
-        """,
-        "UTF-8");
+        "thread");
+  }
+
+  @Test
+  void cyclicAndSelfReferencingValuesCrossAsReferences() {
+    var compilation =
+        LuauRuntime.compile(
+            "cyclic-value",
+            """
+            --!nocheck
+            return {run = function()
+                local root = {name = "root"}
+                root.self = root
+                local child = {parent = root}
+                root.child = child
+                return root
+            end}
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var completed =
+          assertInstanceOf(
+              ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
+      LuauTable root = assertInstanceOf(LuauTable.class, completed.values().get(0));
+      assertEquals(new LuauString("root"), root.field("name").orElseThrow());
+      // The entry that would close the cycle is a handle to the table itself.
+      LuauTableRef self = assertInstanceOf(LuauTableRef.class, root.field("self").orElseThrow());
+      assertEquals(new LuauString("root"), self.get(new LuauString("name")));
+      LuauTable child = assertInstanceOf(LuauTable.class, root.field("child").orElseThrow());
+      LuauTableRef parent =
+          assertInstanceOf(LuauTableRef.class, child.field("parent").orElseThrow());
+      assertEquals(new LuauString("root"), parent.get(new LuauString("name")));
+    }
   }
 
   @Test

@@ -19,7 +19,6 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import java.time.Duration;
@@ -286,10 +285,10 @@ class ScriptDebuggerTest {
       Breakpoint breakpoint = instance.debugger().setBreakpoint("lib/worker", 3);
       assertEquals(4, breakpoint.resolvedLine());
 
-      LuauArray emptyArray = new LuauArray(List.of());
+      LuauTable emptyTable = LuauTable.sequence(List.of());
       var paused =
           assertInstanceOf(
-              ExecutionResult.Paused.class, instance.invokeExport("run", List.of(emptyArray)));
+              ExecutionResult.Paused.class, instance.invokeExport("run", List.of(emptyTable)));
       assertEquals(new SourceLocation("lib/worker", 4), paused.pauseInfo().location());
       assertTrue(
           paused.pauseInfo().stackFrames().stream()
@@ -297,7 +296,7 @@ class ScriptDebuggerTest {
 
       var completed =
           assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
-      assertEquals(List.of(emptyArray), completed.values());
+      assertEquals(List.of(emptyTable), completed.values());
     }
   }
 
