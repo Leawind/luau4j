@@ -38,6 +38,7 @@ public class InvocationBenchmark {
     chunk = LuauRuntime.compile("main", Fixtures.SOURCE).chunk().orElseThrow();
     instance = chunk.createInstance();
     instance.initialize();
+    instance.bindExports(0);
   }
 
   @TearDown

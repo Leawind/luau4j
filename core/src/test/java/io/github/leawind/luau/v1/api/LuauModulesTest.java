@@ -66,7 +66,9 @@ class LuauModulesTest {
         ScriptInstance second = chunk.createInstance()) {
       assertEquals(Set.of("app/main", "app/service", "lib/counter"), chunk.moduleNames());
       assertInstanceOf(ExecutionResult.Completed.class, first.initialize());
+      first.bindExports(0);
       assertInstanceOf(ExecutionResult.Completed.class, second.initialize());
+      second.bindExports(0);
 
       assertEquals(
           List.of(new LuauBoolean(true)),

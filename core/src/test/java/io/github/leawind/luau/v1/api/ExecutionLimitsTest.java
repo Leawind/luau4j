@@ -222,6 +222,7 @@ class ExecutionLimitsTest {
                 .build());
     chunk.close();
     assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+    instance.bindExports(0);
     assertFalse(instance.isFaulted());
     return instance;
   }

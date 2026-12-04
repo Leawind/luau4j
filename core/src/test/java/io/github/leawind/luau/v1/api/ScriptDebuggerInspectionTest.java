@@ -96,6 +96,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(LOCALS_MODULE, 5).resolvedLine());
 
       var paused =
@@ -134,6 +135,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(FRAMES_MODULE, FRAMES_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(4, instance.debugger().setBreakpoint(FRAMES_MODULE, 4).resolvedLine());
 
       assertInstanceOf(
@@ -192,6 +194,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(module, program);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
 
       assertInstanceOf(
@@ -216,6 +219,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(LOCALS_MODULE, 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -236,6 +240,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(LOCALS_MODULE, 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -257,6 +262,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(FRAMES_MODULE, FRAMES_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(FRAMES_MODULE, 4);
       assertInstanceOf(
           ExecutionResult.Paused.class, instance.invokeExport("run", List.of(new LuauNumber(42))));
@@ -302,6 +308,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(COROUTINE_MODULE, COROUTINE_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(COROUTINE_MODULE, 5).resolvedLine());
 
       var paused =
@@ -338,6 +345,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(COROUTINE_MODULE, COROUTINE_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(COROUTINE_MODULE, 5);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -362,6 +370,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(LOCALS_MODULE, LOCALS_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(LOCALS_MODULE, 5);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -387,6 +396,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(COROUTINE_MODULE, COROUTINE_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(COROUTINE_MODULE, 5);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -438,6 +448,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(module, program);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(10, instance.debugger().setBreakpoint(module, 10).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -485,6 +496,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(module, program);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -503,6 +515,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(COROUTINE_MODULE, COROUTINE_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(COROUTINE_MODULE, 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -551,6 +564,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(module, program);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(5, instance.debugger().setBreakpoint(module, 5).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -599,6 +613,7 @@ class ScriptDebuggerInspectionTest {
                     .hostCallbacks(callbacks)
                     .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(LOCALS_MODULE, 5);
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -632,6 +647,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(VALUES_MODULE, VALUES_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(7, instance.debugger().setBreakpoint(VALUES_MODULE, 7).resolvedLine());
 
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
@@ -685,6 +701,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(VALUES_MODULE, program);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(8, instance.debugger().setBreakpoint(VALUES_MODULE, 8).resolvedLine());
       assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
@@ -720,6 +737,7 @@ class ScriptDebuggerInspectionTest {
     try (CompiledChunk chunk = compile(FRAMES_MODULE, FRAMES_PROGRAM);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       instance.debugger().setBreakpoint(FRAMES_MODULE, 4);
       assertInstanceOf(
           ExecutionResult.Paused.class, instance.invokeExport("run", List.of(new LuauNumber(42))));

@@ -50,20 +50,28 @@ import java.util.Set;
  * modules its own way replaces the loader with {@code requireLoader}, and a host that wants no
  * module loader at all leaves the global out with {@code requireGlobal(false)}.
  *
+ * <p>The heap limit and the read-only host tables are sandbox policies with no upstream
+ * counterpart: upstream leaves the allocator to the embedder and has no notion of a host table, so
+ * each one is this runtime's own rule and only takes effect because the runtime enforces it. The
+ * sandbox itself is the upstream {@code luaL_sandbox} and {@code luaL_sandboxthread}; the module
+ * loader is one this runtime installs behind the upstream global table.
+ *
  * <p>Assemble a configuration that departs from the defaults with {@link #builder()}. The
  * constructors are shorthands for a configuration that only limits the heap, with or without
  * globals.
  *
  * @param maxMemoryBytes the hard heap limit in bytes, positive and at most {@link
- *     #MAX_MEMORY_BYTES}
+ *     #MAX_MEMORY_BYTES}; a sandbox policy with no upstream counterpart
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
  * @param hostCallbacks the VM callback hooks, never null; {@link HostCallbacks#EMPTY} installs none
  * @param libraries the standard libraries the VM opens, empty for none
  * @param libraryExtensions the members the VM adds to standard library tables before the sandbox
  *     freezes them, keyed by the library that receives them
  * @param sandboxed whether the VM freezes its globals and libraries and gives every script thread
- *     an environment of its own
- * @param hostTablesReadonly whether a table a host provides reaches the script read-only
+ *     an environment of its own; performed by the upstream {@code luaL_sandbox} and {@code
+ *     luaL_sandboxthread}
+ * @param hostTablesReadonly whether a table a host provides reaches the script read-only; a sandbox
+ *     policy with no upstream counterpart
  * @param requireGlobal whether the VM installs a module loader as the global {@code require}
  * @param requireLoader the module loader behind {@code require}, or empty for the runtime's own
  */

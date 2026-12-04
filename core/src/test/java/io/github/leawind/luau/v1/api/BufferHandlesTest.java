@@ -47,6 +47,7 @@ class BufferHandlesTest {
     try (CompiledChunk chunk = compile();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauBufferRef buffer = shared(instance);
 
       assertEquals(5, buffer.length());
@@ -60,6 +61,7 @@ class BufferHandlesTest {
     try (CompiledChunk chunk = compile();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauBufferRef buffer = shared(instance);
 
       buffer.write(1, new byte[] {'l', 'u', 'a', 'u'});
@@ -76,6 +78,7 @@ class BufferHandlesTest {
     try (CompiledChunk chunk = compile();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauBufferRef first = shared(instance);
       LuauBufferRef second = shared(instance);
       assertNotSame(first, second);
@@ -96,6 +99,7 @@ class BufferHandlesTest {
     try (CompiledChunk chunk = compile();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauBufferRef buffer = shared(instance);
 
       // The buffer keeps its size: a write that would pass its end fails instead of growing it.
@@ -111,6 +115,7 @@ class BufferHandlesTest {
     try (CompiledChunk chunk = compile();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauBufferRef buffer = shared(instance);
       buffer.close();
 
@@ -150,6 +155,7 @@ class BufferHandlesTest {
                             })
                     .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var completed =
           assertInstanceOf(
@@ -174,6 +180,7 @@ class BufferHandlesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       byte[] source = {0, 0, 0};
 
       var completed =

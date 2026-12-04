@@ -50,6 +50,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(roundTrip(), passthroughProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(mixed, read(instance.invokeExport("echo", List.of(mixed))));
     }
   }
@@ -65,6 +66,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(roundTrip(), lengthProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(sparse, read(instance.invokeExport("echo", List.of(sparse))));
       // A table is not an array: the length of a table with holes is the length of its prefix.
       assertEquals(new LuauNumber(0), read(instance.invokeExport("length", List.of())));
@@ -76,6 +78,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(roundTrip(), scriptedKeysProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       LuauTable table =
           assertInstanceOf(LuauTable.class, read(instance.invokeExport("build", List.of())));
       assertEquals(new LuauString("name"), table.field("name").orElseThrow());
@@ -93,6 +96,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(roundTrip(), identityProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           new LuauBoolean(true), read(instance.invokeExport("same", List.of(shared, shared))));
       assertEquals(new LuauBoolean(true), read(instance.invokeExport("nested", List.of(shared))));
@@ -106,6 +110,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(keep(kept), keepProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("store", List.of()));
 
       LuauTableRef table = assertInstanceOf(LuauTableRef.class, kept.get());
@@ -134,6 +139,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(keepsTables, echoProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       LuauTable hostTable =
           LuauTable.builder().field("value", new LuauNumber(1)).metatable(LuauTable.of()).build();
       LuauTableRef reference =
@@ -154,6 +160,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(keep(kept), keepProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       completed(instance.invokeExport("store", List.of()));
       LuauTableRef table = assertInstanceOf(LuauTableRef.class, kept.get());
 
@@ -176,7 +183,9 @@ class TableValuesTest {
         ScriptInstance first = chunk.createInstance();
         ScriptInstance second = chunk.createInstance()) {
       completed(first.initialize());
+      first.bindExports(0);
       completed(second.initialize());
+      second.bindExports(0);
       completed(first.invokeExport("store", List.of()));
       LuauTableRef table = assertInstanceOf(LuauTableRef.class, kept.get());
 
@@ -202,6 +211,7 @@ class TableValuesTest {
     try (CompiledChunk chunk = compile(roundTrip(), methodProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(7), read(instance.invokeExport("call", List.of(withMethods))));
 
       // The method receives the table the script called it on: a host table arrives as the data it
@@ -232,6 +242,7 @@ class TableValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauBoolean(true), read(instance.invokeExport("missing", List.of())));
     }
   }
@@ -302,7 +313,7 @@ class TableValuesTest {
         LuauRuntime.compile(
             "main",
             Map.of("main", program),
-            List.of(new HostModule(HOST_NAME, "1", HOST_DECLARATION, factory)));
+            List.of(new HostModule(HOST_NAME, HOST_DECLARATION, factory)));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     return compilation.chunk().orElseThrow();
   }

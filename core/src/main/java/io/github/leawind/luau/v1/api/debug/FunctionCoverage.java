@@ -10,8 +10,8 @@ import java.util.Objects;
  * io.github.leawind.luau.v1.api.compile.CompileOptions#coverageLevel()} greater than 0. With level
  * 0 the VM emits no coverage instructions, so every line reports that it carries none.
  *
- * <p>The entries follow the nesting of the module: {@link #depth()} is 0 for the module's root
- * function and one more for each function nested in it.
+ * <p>The entries follow the upstream walk: {@link #depth()} is 0 for the function the walk starts
+ * from and one more for each function nested in it.
  *
  * @param name the debug name Luau reports, empty when the function has none
  * @param lineDefined the source line the function is defined at

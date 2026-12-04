@@ -26,6 +26,7 @@ class InstanceModulesTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauString("function")),
@@ -61,6 +62,7 @@ class InstanceModulesTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauString("host-module")),
@@ -93,6 +95,7 @@ class InstanceModulesTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance(config)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(5)),

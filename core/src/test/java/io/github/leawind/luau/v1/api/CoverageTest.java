@@ -11,26 +11,35 @@ import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
-import io.github.leawind.luau.v1.api.value.LuauString;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class CoverageTest {
   private static final String MODULE = "coverage/branches";
+
+  /**
+   * The chunk returns the outer function, so one handle reaches both it and the function nested in
+   * it; the earlier run leaves a hit count on each.
+   */
   private static final String PROGRAM =
       """
-      local function classify(value: number): string
-          if value > 0 then
-              return "positive"
-          else
-              return "non-positive"
+      local function makeClassifier(): (number) -> string
+          local function classify(value: number): string
+              if value > 0 then
+                  return "positive"
+              else
+                  return "non-positive"
+              end
           end
+          return classify
       end
 
-      local result = classify(1)
-      return result
+      local positive = makeClassifier()
+      positive(1)
+      return makeClassifier
       """;
+
   private static final CompileOptions COVERED = CompileOptions.builder().coverageLevel(2).build();
 
   @Test
@@ -40,26 +49,29 @@ class CoverageTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      assertEquals(
-          List.of(new LuauString("positive")),
-          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+      var outer =
+          assertInstanceOf(
+              LuauFunction.class,
+              assertInstanceOf(ExecutionResult.Completed.class, instance.execute())
+                  .values()
+                  .get(0));
 
-      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      List<FunctionCoverage> coverage = instance.coverage(outer);
       assertEquals(2, coverage.size(), coverage::toString);
 
       FunctionCoverage root = coverage.get(0);
+      assertEquals("makeClassifier", root.name());
       assertEquals(0, root.depth(), root::toString);
       assertEquals(
           -1, hitsAt(root, 0), "a line without a coverage instruction keeps upstream's -1");
-      assertTrue(hitsAt(root, 9) > 0, root::toString);
-      assertTrue(hitsAt(root, 10) > 0, root::toString);
+      assertTrue(hitsAt(root, 9) > 0, "the run that built the classifier ran its last line");
 
       FunctionCoverage classify = coverage.get(1);
-      assertEquals(1, classify.depth(), classify::toString);
       assertEquals("classify", classify.name());
-      assertTrue(hitsAt(classify, 2) > 0, classify::toString);
+      assertEquals(1, classify.depth(), classify::toString);
       assertTrue(hitsAt(classify, 3) > 0, classify::toString);
-      assertEquals(0, hitsAt(classify, 5), "the branch that never ran must report no hits");
+      assertTrue(hitsAt(classify, 4) > 0, classify::toString);
+      assertEquals(0, hitsAt(classify, 6), "the branch that never ran must report no hits");
     }
   }
 
@@ -111,12 +123,20 @@ class CoverageTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      assertEquals(10, instance.debugger().setBreakpoint(MODULE, 10).resolvedLine());
-      assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var outer = assertInstanceOf(LuauFunction.class, completed.values().get(0));
 
-      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      assertEquals(9, instance.debugger().setBreakpoint(MODULE, 9).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, outer.call(List.of()));
+
+      // Reading the snapshot while the invocation is paused reports what the earlier run recorded;
+      // the line the breakpoint holds loses its coverage instruction, so the nested one is asked.
+      List<FunctionCoverage> coverage = instance.coverage(outer);
       assertEquals(2, coverage.size(), coverage::toString);
-      assertTrue(hitsAt(coverage.get(1), 3) > 0, coverage.get(1)::toString);
+      assertTrue(hitsAt(coverage.get(1), 4) > 0, coverage.get(1)::toString);
+
+      // The pause still resumes, so reading the snapshot did not disturb it.
+      assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
     }
   }
 
@@ -127,9 +147,10 @@ class CoverageTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var outer = assertInstanceOf(LuauFunction.class, completed.values().get(0));
 
-      List<FunctionCoverage> coverage = instance.coverage(MODULE);
+      List<FunctionCoverage> coverage = instance.coverage(outer);
       assertEquals(2, coverage.size(), coverage::toString);
       for (FunctionCoverage function : coverage) {
         assertTrue(function.lineHits().length > 0, function::toString);
@@ -143,31 +164,35 @@ class CoverageTest {
   }
 
   @Test
-  void reportsCoverageOnlyForModulesTheInstanceLoaded() {
+  void reportsCoverageOfAFunctionFromARequiredModule() {
     var compilation =
         LuauRuntime.compile(
             "coverage/main",
             Map.of(
-                "coverage/main", "local lib = require(\"coverage/lib\")\nreturn lib.value",
-                "coverage/lib", "return {value = 7}",
-                "coverage/unused", "return {value = 8}"),
+                "coverage/main", "local lib = require(\"coverage/lib\")\nreturn lib.make",
+                "coverage/lib",
+                    "local function make(): number\n    return 7\nend\nreturn {make = make}"),
             COVERED);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var make = assertInstanceOf(LuauFunction.class, completed.values().get(0));
+
+      List<FunctionCoverage> coverage = instance.coverage(make);
+      assertEquals(1, coverage.size(), coverage::toString);
+      assertEquals("make", coverage.get(0).name(), coverage.get(0)::toString);
+      assertEquals(0, coverage.get(0).depth(), coverage.get(0)::toString);
+      assertEquals(
+          0, hitsAt(coverage.get(0), 2), "the module defined the function without running it");
+
       assertEquals(
           List.of(new LuauNumber(7)),
-          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
-
-      List<FunctionCoverage> lib = instance.coverage("coverage/lib");
-      assertEquals(1, lib.size(), lib::toString);
-      assertEquals(0, lib.get(0).depth(), lib.get(0)::toString);
-      assertTrue(hitsAt(lib.get(0), 1) > 0, lib.get(0)::toString);
-
-      assertFalse(instance.coverage("coverage/main").isEmpty());
-      assertTrue(instance.coverage("coverage/unused").isEmpty());
-      assertTrue(instance.coverage("coverage/not-registered").isEmpty());
+          assertInstanceOf(ExecutionResult.Completed.class, make.call(List.of())).values());
+      assertTrue(
+          hitsAt(instance.coverage(make).get(0), 2) > 0,
+          "the call that ran the function shows up in the module's own line");
     }
   }
 
@@ -178,25 +203,43 @@ class CoverageTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
       ScriptInstance closed = chunk.createInstance();
-      assertThrows(NullPointerException.class, () -> closed.coverage((String) null));
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, closed.execute());
+      var outer = assertInstanceOf(LuauFunction.class, completed.values().get(0));
+
+      assertThrows(NullPointerException.class, () -> closed.coverage((LuauFunction) null));
       closed.close();
       assertEquals(
           "Script instance is closed",
-          assertThrows(IllegalStateException.class, () -> closed.coverage(MODULE)).getMessage());
+          assertThrows(IllegalStateException.class, () -> closed.coverage(outer)).getMessage());
     }
   }
 
   @Test
-  void reportsCoverageAfterAFailedExecution() {
-    var failing = LuauRuntime.compile("coverage/failing", "error('boom')", COVERED);
+  void reportsCoverageAfterAFailedInvocation() {
+    var failing =
+        LuauRuntime.compile(
+            "coverage/failing",
+            """
+            local function work(): number
+                error("boom")
+            end
+
+            return work
+            """,
+            COVERED);
     assertTrue(failing.successful(), () -> failing.diagnostics().toString());
 
     try (CompiledChunk chunk = failing.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var work = assertInstanceOf(LuauFunction.class, completed.values().get(0));
+
+      assertInstanceOf(ExecutionResult.RuntimeFailed.class, work.call(List.of()));
       assertFalse(instance.isFaulted());
-      // A failed run still recorded coverage, and the instance answers after the failure.
-      assertFalse(instance.coverage("coverage/failing").isEmpty());
+      // The failed call still recorded coverage, and the instance answers after the failure.
+      List<FunctionCoverage> coverage = instance.coverage(work);
+      assertEquals(1, coverage.size(), coverage::toString);
+      assertTrue(hitsAt(coverage.get(0), 2) > 0, coverage.get(0)::toString);
     }
   }
 

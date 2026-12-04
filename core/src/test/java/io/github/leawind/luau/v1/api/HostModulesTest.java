@@ -115,9 +115,14 @@ class HostModulesTest {
         ScriptInstance second = chunk.createInstance()) {
       assertEquals(2, factories.get());
       assertEquals(java.util.Set.of(HOST_NAME), chunk.hostModuleNames());
-      assertEquals(Map.of(HOST_NAME, "1"), chunk.hostModuleVersions());
+      // Initialization runs the root chunk and hands its return values back; adoption is explicit.
+      assertFalse(first.hasExports());
       assertInstanceOf(ExecutionResult.Completed.class, first.initialize());
       assertInstanceOf(ExecutionResult.Completed.class, second.initialize());
+      assertFalse(first.hasExports(), "initialization never adopts a returned table");
+      first.bindExports(0);
+      second.bindExports(0);
+      assertTrue(first.hasExports());
 
       assertEquals(
           List.of(new LuauBoolean(true)),
@@ -181,6 +186,7 @@ class HostModulesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var expected =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("expected", List.of()));
@@ -188,6 +194,7 @@ class HostModulesTest {
 
       instance.reset();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var unexpectedResult = instance.invokeExport("unexpected", List.of());
       // The message carries the actual result: this assertion once failed on a CI machine
       // without saying which kind of result came back instead.
@@ -226,6 +233,7 @@ class HostModulesTest {
         ScriptInstance callLimited = chunk.createInstance();
         ScriptInstance outputLimited = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, callLimited.initialize());
+      callLimited.bindExports(0);
       var calls =
           assertInstanceOf(
               ExecutionResult.LimitExceeded.class,
@@ -238,6 +246,7 @@ class HostModulesTest {
       assertEquals(2, calls.metrics().hostCalls());
 
       assertInstanceOf(ExecutionResult.Completed.class, outputLimited.initialize());
+      outputLimited.bindExports(0);
       HostCallContext outputContext = HostCallContext.empty();
       var output =
           assertInstanceOf(
@@ -311,6 +320,7 @@ class HostModulesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failure =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("mutate", List.of()));
@@ -337,7 +347,6 @@ class HostModulesTest {
   private static HostModule statefulHostModule(AtomicInteger factories) {
     return new HostModule(
         HOST_NAME,
-        "1",
         HOST_DECLARATION,
         () -> {
           factories.incrementAndGet();
@@ -392,7 +401,6 @@ class HostModulesTest {
             List.of(
                 new HostModule(
                     "test/many@1",
-                    "1",
                     """
                     local module: any = nil
                     return (nil :: any) :: { member1023: () -> number }
@@ -403,6 +411,7 @@ class HostModulesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(1023)),
           completed(instance.invokeExport("call", List.of())).values());

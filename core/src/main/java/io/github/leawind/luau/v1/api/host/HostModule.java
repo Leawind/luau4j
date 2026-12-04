@@ -1,7 +1,6 @@
 package io.github.leawind.luau.v1.api.host;
 
 import io.github.leawind.luau.internal.validation.ModuleNames;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 /**
@@ -14,29 +13,22 @@ import java.util.Objects;
  * accepts the operators the script applies to it. The top-level type aliases of the declaration are
  * also visible to the global types of the {@link HostContract} the program is checked against.
  *
+ * <p>Upstream has no counterpart. The Lua C API exposes host values as globals ({@code
+ * lua_setglobal}) and as C closures ({@code lua_pushcclosure}), and leaves module resolution to the
+ * embedder. A named module with a declared type exists here because the runtime installs its own
+ * {@code require}, whose result has to be described to the type checker: the declaration is handed
+ * to the upstream front end as a source module, and the factory supplies the value {@code require}
+ * returns.
+ *
  * @param name the logical module name: non-blank, at most 256 UTF-8 bytes, with no backslash, NUL,
  *     whitespace or control character and no empty, {@code .} or {@code ..} segment
- * @param interfaceVersion a version label for the module interface: non-blank, at most 256 UTF-8
- *     bytes and free of NUL
  * @param typeDeclaration the Luau type declaration of the export table; non-blank
  * @param factory creates the export table for each script instance; must not be null
  */
-public record HostModule(
-    String name, String interfaceVersion, String typeDeclaration, HostModuleFactory factory) {
-  /**
-   * Rejects a name, version or declaration that breaks the documented rules, and a null factory.
-   */
+public record HostModule(String name, String typeDeclaration, HostModuleFactory factory) {
+  /** Rejects a name or declaration that breaks the documented rules, and a null factory. */
   public HostModule {
     name = ModuleNames.requireValid(name);
-    interfaceVersion = ModuleNames.requireWellFormedUnicode(interfaceVersion, "interfaceVersion");
-    if (interfaceVersion.isBlank()
-        || interfaceVersion.indexOf('\0') >= 0
-        || interfaceVersion.getBytes(StandardCharsets.UTF_8).length > ModuleNames.MAX_UTF8_BYTES) {
-      throw new IllegalArgumentException(
-          "Host module interface version must be non-blank, at most "
-              + ModuleNames.MAX_UTF8_BYTES
-              + " UTF-8 bytes, and contain no NUL");
-    }
     typeDeclaration = ModuleNames.requireWellFormedUnicode(typeDeclaration, "typeDeclaration");
     if (typeDeclaration.isBlank()) {
       throw new IllegalArgumentException("Host module type declaration must not be blank");

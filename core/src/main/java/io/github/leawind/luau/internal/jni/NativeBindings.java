@@ -131,6 +131,12 @@ public final class NativeBindings {
 
   public static native int bindExports(long handle, int index);
 
+  /**
+   * Reports whether an export table was adopted, which only {@link #bindExports} does.
+   *
+   * @param handle the instance handle
+   * @return {@code true} when the instance holds an adopted export table
+   */
   public static native boolean hasExports(long handle);
 
   public static native NativeHostCallResult invokeReference(
@@ -264,8 +270,6 @@ public final class NativeBindings {
   public static native void debugSingleStep(long handle, long threadId, boolean enabled);
 
   public static native void debugCallHook(long handle, long threadId, Runnable dispatch);
-
-  public static native NativeFunctionCoverage[] coverage(long handle, byte[] moduleNameUtf8);
 
   /**
    * Walks the coverage of one closure handle.

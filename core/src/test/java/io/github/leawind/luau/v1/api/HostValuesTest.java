@@ -80,6 +80,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(7)),
@@ -135,6 +136,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(3)),
@@ -191,6 +193,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(21)), completed(instance.invokeExport("sum", List.of())).values());
@@ -249,6 +252,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauBoolean(false)),
@@ -283,6 +287,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var failure =
           assertInstanceOf(
@@ -316,6 +321,7 @@ class HostValuesTest {
         ScriptInstance instance =
             chunk.createInstance(InstanceConfig.builder().hostTablesReadonly(false).build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(9)),
@@ -361,6 +367,7 @@ class HostValuesTest {
         ScriptInstance instance =
             chunk.createInstance(InstanceConfig.builder().hostTablesReadonly(false).build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       completed(instance.invokeExport("pass", List.of()));
       assertEquals(List.of(LuauTable.of("x", new LuauNumber(3))), received);
@@ -404,6 +411,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauBoolean(true)),
@@ -437,6 +445,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       // The table is frozen, which exists only on the Luau side, so it crosses as the table itself.
       LuauTableRef given =
@@ -468,6 +477,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       LuauTableRef given =
           assertInstanceOf(
@@ -506,6 +516,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       LuauTableRef passed =
           assertInstanceOf(
@@ -573,6 +584,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(42)),
@@ -595,6 +607,7 @@ class HostValuesTest {
                 .orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var passed =
           completed(instance.invokeExport("pass", List.of(LuauTable.of("constant", constant))));
@@ -626,7 +639,7 @@ class HostValuesTest {
         LuauRuntime.compile(
             "main",
             Map.of("main", program),
-            List.of(new HostModule(VALUES_NAME, "1", declaration, factory)));
+            List.of(new HostModule(VALUES_NAME, declaration, factory)));
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
     return compilation.chunk().orElseThrow();
   }
@@ -665,6 +678,7 @@ class HostValuesTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(

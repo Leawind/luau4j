@@ -40,6 +40,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 /**
  * An isolated persistent Luau VM.
  *
+ * <p>One instance owns one upstream {@code lua_State} created by {@code lua_newstate} and keeps it
+ * alive across calls; {@code reset()} replaces it with a fresh one built from the same bytecode.
+ *
  * <p>Mutable globals and required-module caches survive successful calls and are never shared
  * between instances. Globals supplied by the {@link
  * io.github.leawind.luau.v1.api.runtime.InstanceConfig} are part of every VM the instance builds,
@@ -48,9 +51,10 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>An instance belongs to the thread that created it and rejects calls from any other thread.
  * {@link #execute} loads and resumes the root chunk on demand and may be called any number of
  * times; each call sees the globals, module cache and coverage the earlier ones left behind. {@link
- * #initialize} runs that same chunk and additionally adopts one returned table as the export table
- * {@link #invokeExport(String, List)} reads names from; {@link #bindExports(int)} adopts one
- * without running anything.
+ * #initialize} runs that same chunk through the same primitive and hands its return values back;
+ * neither call adopts anything, so {@link #hasExports()} stays false and {@link
+ * #invokeExport(String, List)} reads names from nothing until the host adopts a returned value with
+ * {@link #bindExports(int)}.
  *
  * <p>A script error, a host function failure, a reached limit, a rejected value and a debugger
  * termination all arrive as an {@link ExecutionResult} and leave the instance usable: the failed
@@ -88,7 +92,6 @@ public final class ScriptInstance implements AutoCloseable {
   private HandleRegistry handleRegistry;
   private long nativeHandle;
   private boolean faulted;
-  private boolean exportsBound;
   private boolean running;
   private PausedOperation pausedOperation;
   private HostCallContext pausedHostContext;
@@ -193,6 +196,10 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Runs the root chunk once with an empty host context and the default budget.
    *
+   * <p>This is the upstream {@code luau_load} followed by {@code lua_resume} on the instance
+   * thread: the values the chunk returns travel back as {@link ExecutionResult.Completed#values()}
+   * the way {@code lua_resume} leaves them on the stack, and nothing is adopted from them.
+   *
    * <p>An instance may run its root chunk any number of times, before or after an export table is
    * bound; each run sees the globals, module cache and coverage earlier runs left behind, and a run
    * does not change the bound export table.
@@ -264,19 +271,13 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
-   * remaining values.
+   * Runs the root chunk once with an empty host context and the default budget.
    *
-   * <p>The chunk's return values follow Lua semantics: returning none, one or several values is
-   * equally valid and never fails by itself. When the first value is a table it becomes the table
-   * {@link #invokeExport(String, List)} reads names from and it is retained rather than returned as
-   * data; every other value is returned in {@link ExecutionResult.Completed#values()}. When there
-   * is no first value, or it is not a table, nothing is bound and every value is returned.
-   *
-   * <p>The export table is not frozen, so a script keeps writing to the module table it returned.
-   * Calling this method again runs the chunk again and adopts a new export table when the new run
-   * returns one; a run that returns no table leaves the previous binding in place. Use {@link
-   * #bindExports(int)} to adopt a value other than the first one.
+   * <p>This is the upstream {@code luau_load} followed by {@code lua_resume}, the same operation
+   * {@link #execute()} performs: the chunk starts at its first statement and the values it returns
+   * travel back as {@link ExecutionResult.Completed#values()} the way {@code lua_resume} leaves
+   * them on the stack. No value is adopted, so {@link #hasExports()} reports false afterwards and
+   * the host adopts the table it wants with {@link #bindExports(int)}.
    *
    * @return the execution result
    */
@@ -285,10 +286,9 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
-   * remaining values under an explicit initialization budget.
+   * Runs the root chunk once with an empty host context and an explicit budget.
    *
-   * @param budget the limits for the initialization invocation
+   * @param budget the limits for the invocation
    * @return the execution result
    */
   public synchronized ExecutionResult initialize(ExecutionBudget budget) {
@@ -296,8 +296,7 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
-   * remaining values with Java-only host capabilities.
+   * Runs the root chunk once with Java-only host capabilities and the default budget.
    *
    * @param hostContext the capabilities passed to every host call of the invocation
    * @return the execution result
@@ -307,11 +306,10 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
-   * remaining values with explicit host capabilities and limits.
+   * Runs the root chunk once with explicit host capabilities and limits.
    *
    * @param hostContext the capabilities passed to every host call of the invocation
-   * @param budget the limits for the initialization invocation
+   * @param budget the limits for the invocation
    * @return the execution result
    */
   public synchronized ExecutionResult initialize(
@@ -436,7 +434,7 @@ public final class ScriptInstance implements AutoCloseable {
     Objects.requireNonNull(arguments, "arguments");
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
-    if (!exportsBound) {
+    if (!NativeBindings.hasExports(nativeHandle)) {
       throw new IllegalStateException("Script instance has no export table");
     }
 
@@ -468,15 +466,17 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Adopts one return value of the most recent root execution as the export table.
    *
-   * <p>This is the explicit form of what {@link #initialize} does with the first value: the value
-   * at {@code index} in the most recent {@link #execute} or {@link #initialize} result becomes the
-   * table {@link #invokeExport(String, List)} reads names from. The value is retained as the VM
-   * holds it, so a table that carries functions can be adopted even though a function cannot cross
-   * the value boundary as data. Adopting another table replaces the previous one.
+   * <p>Upstream has no counterpart: {@code lua_resume} leaves the returned values on the stack and
+   * the embedder decides what to keep. The export table is that decision made once, under a name,
+   * so adopting is always the host's explicit call: the value at {@code index} in the most recent
+   * {@link #execute} or {@link #initialize} result becomes the table {@link #invokeExport(String,
+   * List)} reads names from. The value is retained as the VM holds it, so a table that carries
+   * functions can be adopted even though a function cannot cross the value boundary as data.
+   * Adopting another table replaces the previous one.
    *
    * <p>The index counts the values the root chunk returned in that run, starting at 0. A later root
-   * execution releases the values, after which only {@code initialize} or a bound table remains
-   * available.
+   * execution replaces the retained values, so the index refers to the most recent run. The adopted
+   * table is not frozen, so a script keeps writing to the module table it returned.
    *
    * @param index the 0-based position of the returned value to adopt
    * @throws IllegalArgumentException if {@code index} is negative, out of range, or the value is
@@ -498,7 +498,8 @@ public final class ScriptInstance implements AutoCloseable {
       throw new IllegalStateException("Native Luau export binding failed", throwable);
     }
     switch (status) {
-      case 0 -> exportsBound = true;
+      // 0 is the adopted case: the VM holds the table, which is the only place the binding lives.
+      case 0 -> {}
       case 1 ->
           throw new IllegalStateException(
               "The instance has not completed a root execution since it was created or reset");
@@ -508,6 +509,25 @@ public final class ScriptInstance implements AutoCloseable {
           throw new IllegalArgumentException("The value at index " + index + " is not a table");
       default -> throw new IllegalStateException("Native Luau export binding failed");
     }
+  }
+
+  /**
+   * Returns whether an export table is bound.
+   *
+   * <p>Upstream has no counterpart: {@code lua_resume} leaves the returned values on the stack and
+   * the embedder decides what to keep. An export table is that decision made once, so this reports
+   * the state {@link #bindExports(int)} establishes; running the root chunk, through {@link
+   * #execute} or {@link #initialize}, never binds one.
+   *
+   * @return {@code true} when {@link #invokeExport(String, List)} has a table to read names from
+   * @throws IllegalStateException if the instance is closed or called from another thread
+   */
+  public synchronized boolean hasExports() {
+    checkOwnerThread();
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    return NativeBindings.hasExports(nativeHandle);
   }
 
   /**
@@ -1034,40 +1054,6 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Returns the line coverage a loaded module recorded, one entry per function.
-   *
-   * <p>This is the upstream {@code lua_getcoverage} walk over the module's root function and every
-   * function nested in it, in the order the VM walks them. Coverage is recorded only when the
-   * program was compiled with a {@link
-   * io.github.leawind.luau.v1.api.compile.CompileOptions#coverageLevel()} greater than 0; with
-   * level 0 the VM emits no coverage instructions, so every hit count is 0.
-   *
-   * <p>The result is a snapshot of what this instance recorded so far. A module that was compiled
-   * into the program but not loaded yet has no coverage and reports an empty list, and so does a
-   * name the program does not contain. Reading the snapshot does not disturb a paused invocation.
-   * Resetting the instance builds a new VM and discards the recorded coverage.
-   *
-   * @param moduleName the logical module name
-   * @return an immutable list of functions, the module's root function first
-   * @throws IllegalStateException if the instance is closed, faulted, executing or called from
-   *     another thread
-   * @throws NullPointerException if {@code moduleName} is null
-   */
-  public synchronized List<FunctionCoverage> coverage(String moduleName) {
-    checkOwnerThread();
-    if (nativeHandle == 0) {
-      throw new IllegalStateException("Script instance is closed");
-    }
-    if (faulted) {
-      throw new IllegalStateException("Script instance is faulted");
-    }
-    checkNotRunning();
-    Objects.requireNonNull(moduleName, "moduleName");
-    return NativeResultDecoder.decodeCoverage(
-        NativeBindings.coverage(nativeHandle, moduleName.getBytes(StandardCharsets.UTF_8)));
-  }
-
-  /**
    * Returns the line coverage of one function, one entry per function the walk reaches.
    *
    * <p>This is the upstream {@code lua_getcoverage} walk over the closure the handle names. A
@@ -1157,7 +1143,6 @@ public final class ScriptInstance implements AutoCloseable {
       hostRegistry = replacementRegistry;
       hostRegistry.bindReferences(handleRegistry);
       faulted = false;
-      exportsBound = false;
       clearPause();
       clearYield();
       debugger.reapplyAfterReset();
@@ -1407,11 +1392,6 @@ public final class ScriptInstance implements AutoCloseable {
 
     clearPause();
     clearYield();
-    if (result instanceof ExecutionResult.Completed && operation == PausedOperation.INITIALIZE) {
-      // The native side adopts a leading table; an initialization without one leaves an earlier
-      // binding in place, so the flag comes from the VM rather than from the result type.
-      exportsBound = NativeBindings.hasExports(nativeHandle);
-    }
   }
 
   private void clearPause() {

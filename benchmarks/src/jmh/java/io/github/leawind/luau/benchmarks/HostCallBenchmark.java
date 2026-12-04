@@ -55,10 +55,12 @@ public class HostCallBenchmark {
             .orElseThrow();
     hostInstance = hostChunk.createInstance();
     hostInstance.initialize(BUDGET);
+    hostInstance.bindExports(0);
 
     loopChunk = LuauRuntime.compile("main", Fixtures.SOURCE).chunk().orElseThrow();
     loopInstance = loopChunk.createInstance();
     loopInstance.initialize(BUDGET);
+    loopInstance.bindExports(0);
   }
 
   @TearDown

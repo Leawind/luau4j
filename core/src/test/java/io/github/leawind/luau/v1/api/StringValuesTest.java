@@ -26,6 +26,7 @@ class StringValuesTest {
     try (CompiledChunk chunk = compile(stringProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       LuauValue value = read(instance.invokeExport("binary", List.of()));
       assertEquals(new LuauByteString(BINARY), value);
@@ -38,6 +39,7 @@ class StringValuesTest {
     try (CompiledChunk chunk = compile(stringProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(new LuauString("值😀"), read(instance.invokeExport("text", List.of())));
     }
@@ -48,6 +50,7 @@ class StringValuesTest {
     try (CompiledChunk chunk = compile(stringProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauNumber(BINARY.length), new LuauNumber(0xff)),
@@ -64,6 +67,7 @@ class StringValuesTest {
     try (CompiledChunk chunk = compile(stringProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(keyed, read(instance.invokeExport("echo", List.of(keyed))));
       // The script reads its own binary key, so the bytes reached the VM as they are.
@@ -105,6 +109,7 @@ class StringValuesTest {
     try (CompiledChunk chunk = compile(stringProgram());
         ScriptInstance instance = chunk.createInstance()) {
       completed(instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           new LuauString(withNul),

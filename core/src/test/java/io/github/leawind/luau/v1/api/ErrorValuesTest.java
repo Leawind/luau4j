@@ -58,6 +58,7 @@ class ErrorValuesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failure =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
@@ -110,6 +111,7 @@ class ErrorValuesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failure =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
@@ -135,6 +137,7 @@ class ErrorValuesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failure =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));

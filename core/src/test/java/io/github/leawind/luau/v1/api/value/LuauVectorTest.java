@@ -18,6 +18,7 @@ class LuauVectorTest {
     try (CompiledChunk chunk = compile("--!nocheck\nreturn { echo = function(v) return v end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var vector = new LuauVector(Float.NaN, Float.POSITIVE_INFINITY, -0.0f);
       var echoed =
@@ -34,6 +35,7 @@ class LuauVectorTest {
     try (CompiledChunk chunk = compile("--!nocheck\nreturn { echo = function(v) return v end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauVector(1, 2, 3)),
@@ -47,6 +49,7 @@ class LuauVectorTest {
             compile("--!nocheck\nreturn { add = function(a, b) return a + b end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauVector(5, 7, 9)),
@@ -62,6 +65,7 @@ class LuauVectorTest {
             compile("--!nocheck\nreturn { scale = function(v) return v * 2 end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauVector(2, 4, 6)),
@@ -76,6 +80,7 @@ class LuauVectorTest {
                 "--!nocheck\nreturn { same = function(v) return v == vector.create(1, 2, 3) end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauBoolean(true)),
@@ -93,6 +98,7 @@ class LuauVectorTest {
                 "--!nocheck\nreturn { length = function() return #vector.create(3, 4, 0) end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var failure =
           assertInstanceOf(
@@ -114,6 +120,7 @@ class LuauVectorTest {
             compile("--!nocheck\nreturn { make = function() return vector.create(1, 2, 3) end }");
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       assertEquals(
           List.of(new LuauVector(1, 2, 3)),
@@ -135,6 +142,7 @@ class LuauVectorTest {
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
 
       var table = LuauTable.of(Map.of("pos", new LuauVector(1, 2, 3)));
       var array = LuauTable.sequence(List.of(new LuauVector(1, 2, 3), new LuauVector(4, 5, 6)));

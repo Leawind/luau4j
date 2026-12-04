@@ -230,7 +230,6 @@ class HostCallbacksTest {
     HostModule host =
         new HostModule(
             "test/host@1",
-            "1",
             "return (nil :: any) :: { fail: () -> () }",
             () ->
                 LuauTable.builder()
@@ -306,6 +305,7 @@ class HostCallbacksTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = createInstance(chunk, callbacks)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(1, beforeResumes.get());
       assertEquals(1, afterResumes.get());
 
@@ -457,6 +457,7 @@ class HostCallbacksTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = createInstance(chunk, callbacks)) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       for (int round = 0; round < 2; ++round) {
         assertEquals(
             List.of(new LuauBoolean(false)),
@@ -490,6 +491,7 @@ class HostCallbacksTest {
                     .hostCallbacks(HostCallbacks.EMPTY)
                     .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(7)), completed(instance.invokeExport("ping", List.of())).values());
     }

@@ -83,6 +83,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       LuauTable whole =
           assertInstanceOf(LuauTable.class, completed(instance.invokeExport("whole", List.of())));
       assertEquals(new LuauString("hello"), whole.field("greeting").orElseThrow());
@@ -124,6 +125,7 @@ class InstanceGlobalsTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(LuauNil.INSTANCE, completed(instance.invokeExport("get", List.of())));
     }
   }
@@ -139,6 +141,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("other", new LuauNumber(1))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("get", List.of())));
     }
   }
@@ -166,6 +169,7 @@ class InstanceGlobalsTest {
                 new InstanceConfig(
                     MEMORY, Map.of("api", LuauTable.of(Map.of("x", new LuauNumber(0))))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failed =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("change", List.of()));
@@ -200,6 +204,7 @@ class InstanceGlobalsTest {
             chunk.createInstance(
                 new InstanceConfig(MEMORY, Map.of("counter", new LuauNumber(9))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("shadow", List.of())));
       assertEquals(new LuauNumber(9), completed(instance.invokeExport("shared", List.of())));
     }
@@ -229,6 +234,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api())))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(api(), completed(instance.invokeExport("get", List.of())));
 
       assertInstanceOf(
@@ -237,6 +243,7 @@ class InstanceGlobalsTest {
       instance.reset();
 
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(api(), completed(instance.invokeExport("get", List.of())));
     }
   }
@@ -270,6 +277,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(42), completed(instance.invokeExport("ping", List.of())));
       assertEquals(List.of(new LuauNumber(7)), received);
     }
@@ -297,6 +305,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api.v1", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(5), completed(instance.invokeExport("ping", List.of())));
     }
   }
@@ -324,6 +333,7 @@ class InstanceGlobalsTest {
             chunk.createInstance(
                 new InstanceConfig(MEMORY, Map.of("list", LuauTable.sequence(List.of(first)))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(3), completed(instance.invokeExport("ping", List.of())));
     }
   }
@@ -340,7 +350,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "host/values",
-            "1",
             "return (nil :: any) :: { other: { bump: () -> number } }",
             () -> LuauTable.of("other", second));
     var compilation =
@@ -369,6 +378,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("a", first, "b", second)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauBoolean(true), completed(instance.invokeExport("shared", List.of())));
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("bump", List.of())));
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("moduleBump", List.of())));
@@ -397,6 +407,7 @@ class InstanceGlobalsTest {
             chunk.createInstance(
                 new InstanceConfig(MEMORY, Map.of("api", LuauTable.of("x", new LuauNumber(0)))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       var failed =
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("change", List.of()));
@@ -429,6 +440,7 @@ class InstanceGlobalsTest {
                     .global("api", LuauTable.of("x", new LuauNumber(0)))
                     .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(
           List.of(new LuauNumber(5)),
           assertInstanceOf(
@@ -466,11 +478,13 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("ping", List.of())));
 
       instance.reset();
 
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("ping", List.of())));
       assertEquals(2, calls.get());
     }
@@ -502,6 +516,7 @@ class InstanceGlobalsTest {
                         "origin", new LuauVector(1, 2, 3),
                         "offset", new LuauVector(4, 5, 6))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(21), completed(instance.invokeExport("sum", List.of())));
     }
   }
@@ -528,7 +543,9 @@ class InstanceGlobalsTest {
         ScriptInstance second =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api(2))))) {
       assertInstanceOf(ExecutionResult.Completed.class, first.initialize());
+      first.bindExports(0);
       assertInstanceOf(ExecutionResult.Completed.class, second.initialize());
+      second.bindExports(0);
       assertEquals(api(1), completed(first.invokeExport("get", List.of())));
       assertEquals(api(2), completed(second.invokeExport("get", List.of())));
     }
@@ -555,6 +572,7 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api.v1", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(api, completed(instance.invokeExport("get", List.of())));
     }
   }
@@ -564,7 +582,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "cast/api",
-            "1",
             """
             export type Api = { x: number }
             return (nil :: any) :: { get: () -> Api }
@@ -599,6 +616,7 @@ class InstanceGlobalsTest {
                 new InstanceConfig(
                     MEMORY, Map.of("cast", LuauTable.of(Map.of("x", new LuauNumber(2))))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauNumber(3), completed(instance.invokeExport("run", List.of())));
     }
   }
@@ -608,7 +626,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "cast/api",
-            "1",
             """
             export type Api = { x: number }
             export type Handle = { y: number }
@@ -664,7 +681,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "shadow/api",
-            "1",
             """
             export type string = { value: number }
             return (nil :: any) :: { get: () -> string }
@@ -750,10 +766,12 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("greeting", greeting)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauString("hello"), completed(instance.invokeExport("greet", List.of())));
 
       instance.reset();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      instance.bindExports(0);
       assertEquals(new LuauString("hello"), completed(instance.invokeExport("greet", List.of())));
     }
   }
