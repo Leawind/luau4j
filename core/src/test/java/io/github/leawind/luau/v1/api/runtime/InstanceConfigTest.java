@@ -86,8 +86,7 @@ class InstanceConfigTest {
   @Test
   void buildValidatesWhatTheConstructorValidates() {
     assertThrows(
-        IllegalArgumentException.class,
-        () -> InstanceConfig.builder().maxMemoryBytes(InstanceConfig.MIN_MEMORY_BYTES - 1).build());
+        IllegalArgumentException.class, () -> InstanceConfig.builder().maxMemoryBytes(0).build());
     assertThrows(
         IllegalArgumentException.class,
         () -> InstanceConfig.builder().maxMemoryBytes(InstanceConfig.MAX_MEMORY_BYTES + 1).build());

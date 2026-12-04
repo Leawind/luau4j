@@ -362,24 +362,34 @@ class LuauRuntimeTest {
   @Test
   void rejectsHeapLimitsOutsideTheSupportedRange() {
     assertEquals(
-        "VM memory limit must be between 16777216 and 1073741824 bytes",
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new InstanceConfig(InstanceConfig.MIN_MEMORY_BYTES - 1))
-            .getMessage());
+        "VM memory limit must be positive and at most 1073741824 bytes",
+        assertThrows(IllegalArgumentException.class, () -> new InstanceConfig(0)).getMessage());
     assertEquals(
-        "VM memory limit must be between 16777216 and 1073741824 bytes",
+        "VM memory limit must be positive and at most 1073741824 bytes",
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new InstanceConfig(InstanceConfig.MAX_MEMORY_BYTES + 1))
             .getMessage());
 
-    assertEquals(
-        InstanceConfig.MIN_MEMORY_BYTES,
-        new InstanceConfig(InstanceConfig.MIN_MEMORY_BYTES).maxMemoryBytes());
+    // lua_newstate takes any allocator, so a small heap is a decision for the host, not a limit
+    // this runtime imposes.
+    assertEquals(1024L * 1024, new InstanceConfig(1024L * 1024).maxMemoryBytes());
     assertEquals(
         InstanceConfig.MAX_MEMORY_BYTES,
         new InstanceConfig(InstanceConfig.MAX_MEMORY_BYTES).maxMemoryBytes());
+  }
+
+  @Test
+  void runsAChunkInASmallHeap() {
+    var compilation = LuauRuntime.compile("small", "return 1 + 1");
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance(new InstanceConfig(1024L * 1024))) {
+      assertEquals(
+          List.of(new LuauNumber(2)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+    }
   }
 
   @Test
