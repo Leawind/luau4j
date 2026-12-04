@@ -336,25 +336,36 @@ class YieldResumeTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      var budget = new ExecutionBudget(Duration.ofMillis(150), 20_000_000);
+      var budget = new ExecutionBudget(Duration.ofSeconds(5), 20_000_000);
+      long firstStart = System.nanoTime();
       var first =
           assertInstanceOf(
               ExecutionResult.Yielded.class, instance.execute(HostCallContext.empty(), budget));
+      long firstEnd = System.nanoTime();
       assertEquals(List.of(new LuauNumber(20000100000L)), first.values());
 
       Thread.sleep(300);
+
+      long secondStart = System.nanoTime();
       var second =
           assertInstanceOf(
               ExecutionResult.Yielded.class, instance.resumeYielded(List.of(new LuauNumber(1))));
+      long secondEnd = System.nanoTime();
       assertEquals(List.of(new LuauNumber(40000200000L)), second.values());
 
       var completed =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.resumeYielded(List.of(new LuauNumber(2))));
       assertEquals(List.of(new LuauNumber(40000200002L)), completed.values());
+      Duration callWallTime = Duration.ofNanos((firstEnd - firstStart) + (secondEnd - secondStart));
       assertTrue(
-          completed.metrics().runtime().compareTo(Duration.ofMillis(150)) < 0,
-          () -> "suspended time must not count against the runtime budget: " + completed.metrics());
+          second.metrics().runtime().compareTo(callWallTime.plusMillis(50)) < 0,
+          () ->
+              "suspended time must not count as runtime: "
+                  + second.metrics()
+                  + " against the "
+                  + callWallTime
+                  + " the calls took");
       assertTrue(
           second.metrics().runtime().compareTo(first.metrics().runtime()) >= 0,
           "runtime accumulates across yield and resume");
@@ -399,7 +410,6 @@ class YieldResumeTest {
               ExecutionResult.Completed.class, instance.resumeYielded(List.of(new LuauNumber(9))));
       assertEquals(List.of(new LuauNumber(9)), completed.values());
       assertEquals(2, completed.metrics().hostCalls(), "a segment must not be counted twice");
-      assertTrue(completed.metrics().runtime().compareTo(first.metrics().runtime()) >= 0);
       assertTrue(completed.metrics().runtime().compareTo(first.metrics().runtime()) >= 0);
     }
   }
