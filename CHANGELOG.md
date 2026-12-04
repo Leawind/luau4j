@@ -21,6 +21,7 @@ The versions follow semantic versioning, and the sections follow the categories 
 - Compilation is separate from the type check: `LuauRuntime.compile` turns sources into bytecode, `LuauRuntime.typecheck` checks them against a `HostContract` and its `TypeCheckOptions`, and an instance accepts every global its `InstanceConfig` supplies.
 - A failed call leaves the instance usable: a script error, a rejected value, a reached limit and a debugger termination arrive as a result, the failed thread is reset, the globals survive, and `isFaulted` reports only a broken native boundary.
 - `initialize` runs the root chunk and adopts its first returned value when it is a table, `execute` may run the root chunk at any time, and `bindExports` adopts a returned table explicitly.
+- `InstanceConfig` accepts any positive heap limit up to the 1 GiB ceiling: the previous 16 MiB minimum is gone.
 - `InstanceConfig` also fixes the sandbox, the standard libraries opened and the members added to them, whether a host table is read-only, the `require` global and its loader, and the VM callback hooks; a configuration other than the shorthands is assembled with `InstanceConfig.builder()`.
 
 ### Added
@@ -46,6 +47,9 @@ The versions follow semantic versioning, and the sections follow the categories 
   A handle read from one pause stops working when execution continues.
 - A loaded module reports the line coverage of its functions, one entry per function, indexed by the absolute line number of the module, with `-1` for a line that carries no coverage instruction, when the program was compiled with coverage enabled.
 - A host break hook can ask whether execution stands on a breakpoint instruction.
+- A live instance exchanges globals with its script: the host reads a global as the value the script holds and writes one the script reads.
+- A script buffer arrives as `LuauBufferRef`, which names the buffer itself, so the host reads and writes its bytes in place.
+- Coverage is read per module or per function, so a closure the host holds reports the lines it ran.
 
 ### Changed
 

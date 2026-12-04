@@ -81,7 +81,7 @@ A `HostContract` declares the types of the globals and host modules for `LuauRun
 The heap limit is fixed per instance.
 One invocation runs under a budget of wall-clock time, safepoint checks, host calls and host output bytes; `ExecutionBudget.DEFAULT` is 250 ms, a million checks, ten thousand calls and 1 MiB.
 
-`ExecutionResult` says what happened: `Completed` with the returned values, `Yielded` when the script suspended itself, `Paused` in the debugger, `RuntimeFailed` with the error value Luau raised, `LimitExceeded` naming the limit, or `Terminated`.
+`ExecutionResult` says what happened: `Completed` with the returned values, `Yielded` when the script suspended itself, `Paused` in the debugger, `RuntimeFailed` with the error value Luau raised, `LimitExceeded` naming the limit and carrying the error value that reached it, or `Terminated`.
 A failed call leaves the instance usable: its thread is reset and its globals survive, so a script may fail and run again.
 `isFaulted()` reports the rarer case of a broken native boundary, and `reset()` rebuilds the VM from the same bytecode and configuration.
 An instance belongs to the thread that created it.
