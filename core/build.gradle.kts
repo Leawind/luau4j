@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipFile
 import org.gradle.api.file.DuplicatesStrategy
+import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
 import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
 import org.gradle.external.javadoc.StandardJavadocDocletOptions
@@ -1245,4 +1246,24 @@ tasks.withType<PublishToMavenRepository>().configureEach {
 }
 tasks.withType<PublishToMavenLocal>().configureEach {
     dependsOn(verifyUniversalJar)
+}
+
+// A Minecraft mod consumes the packaged JAR, which carries the loader metadata beside the library.
+// A local build publishes it under the same coordinates with the "mod" classifier, so a mod
+// resolves `io.github.leawind:luau:<version>:mod@jar`. The release artifact is the library alone,
+// so the classifier exists only where the platform JARs do, never beside the universal JAR.
+if (!prebuiltNativesDirectory.isPresent) {
+    // The packaged JAR belongs to the other module, which this one is evaluated before.
+    gradle.projectsEvaluated {
+        val packagedJar = project(":mod").tasks.named<Jar>("jar")
+        publishing {
+            publications {
+                withType<MavenPublication>().configureEach {
+                    artifact(packagedJar) {
+                        classifier = "mod"
+                    }
+                }
+            }
+        }
+    }
 }
