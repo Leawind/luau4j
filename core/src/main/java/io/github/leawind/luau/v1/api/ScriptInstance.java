@@ -34,13 +34,22 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * and the sandbox freezes the table that holds them.
  *
  * <p>An instance belongs to the thread that created it and rejects calls from any other thread.
- * Before initialization it runs its root chunk with {@code execute}; after it, the stored export
- * table is reached through {@code invokeExport}, and initializing again is rejected. A failed
- * invocation faults the instance, which then rejects every call until it is reset or closed. A
- * script yield suspends the invocation until {@link #resumeYielded(List)} supplies the values of
- * the yield expression or {@link #resumeYieldedError(LuauValue)} raises an error there; a debugger
- * pause keeps the invoked coroutine alive until its debugger continues or terminates it. Both a
- * yielded and a paused invocation make the instance reject other calls meanwhile.
+ * {@link #execute} loads and resumes the root chunk on demand and may be called any number of
+ * times; each call sees the globals, module cache and coverage the earlier ones left behind. {@link
+ * #initialize} runs that same chunk and additionally adopts one returned table as the export table
+ * {@link #invokeExport(String, List)} reads names from; {@link #bindExports(int)} adopts one
+ * without running anything.
+ *
+ * <p>A script error, a host function failure, a reached limit, a rejected value and a debugger
+ * termination all arrive as an {@link ExecutionResult} and leave the instance usable: the failed
+ * thread is reset and the globals survive, exactly as a failed {@code lua_resume} leaves a Luau
+ * state usable. Only a failure of the native boundary itself makes the instance unusable, which
+ * {@link #isFaulted()} reports until {@link #reset()} or {@link #close()}.
+ *
+ * <p>A script yield suspends the invocation until {@link #resumeYielded(List)} supplies the values
+ * of the yield expression or {@link #resumeYieldedError(LuauValue)} raises an error there; a
+ * debugger pause keeps the invoked coroutine alive until its debugger continues or terminates it.
+ * Both a yielded and a paused invocation make the instance reject other calls meanwhile.
  *
  * <p>Every invocation runs under the {@link ExecutionBudget} passed to it and reports its own
  * usage. A host that lets initialization and export calls share one allowance accumulates their
@@ -64,7 +73,7 @@ public final class ScriptInstance implements AutoCloseable {
   private NativeHostRegistry hostRegistry;
   private long nativeHandle;
   private boolean faulted;
-  private boolean initialized;
+  private boolean exportsBound;
   private boolean running;
   private PausedOperation pausedOperation;
   private HostCallContext pausedHostContext;
@@ -122,8 +131,9 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Runs the root chunk once with an empty host context and the default budget.
    *
-   * <p>The export table the chunk returns is discarded; use {@link #initialize()} to keep it for
-   * {@link #invokeExport}.
+   * <p>An instance may run its root chunk any number of times, before or after an export table is
+   * bound; each run sees the globals, module cache and coverage earlier runs left behind, and a run
+   * does not change the bound export table.
    *
    * @return the execution result
    */
@@ -167,9 +177,6 @@ public final class ScriptInstance implements AutoCloseable {
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
-    if (initialized) {
-      throw new IllegalStateException("Use invokeExport after the instance is initialized");
-    }
 
     beginInvocation();
     try {
@@ -193,10 +200,19 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Runs the root chunk once, keeps its export table, and marks the instance initialized.
+   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
+   * remaining values.
    *
-   * <p>The table has to be a Luau table; its fields are then reachable through {@link
-   * #invokeExport(String, List)} until the instance is reset or closed.
+   * <p>The chunk's return values follow Lua semantics: returning none, one or several values is
+   * equally valid and never fails by itself. When the first value is a table it becomes the table
+   * {@link #invokeExport(String, List)} reads names from and it is retained rather than returned as
+   * data; every other value is returned in {@link ExecutionResult.Completed#values()}. When there
+   * is no first value, or it is not a table, nothing is bound and every value is returned.
+   *
+   * <p>The export table is not frozen, so a script keeps writing to the module table it returned.
+   * Calling this method again runs the chunk again and adopts a new export table when the new run
+   * returns one; a run that returns no table leaves the previous binding in place. Use {@link
+   * #bindExports(int)} to adopt a value other than the first one.
    *
    * @return the execution result
    */
@@ -205,7 +221,8 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Initializes the instance with an explicit initialization budget.
+   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
+   * remaining values under an explicit initialization budget.
    *
    * @param budget the limits for the initialization invocation
    * @return the execution result
@@ -215,7 +232,8 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Initializes the instance with Java-only host capabilities and the default budget.
+   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
+   * remaining values with Java-only host capabilities.
    *
    * @param hostContext the capabilities passed to every host call of the invocation
    * @return the execution result
@@ -225,7 +243,8 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Initializes the instance with explicit host capabilities and limits.
+   * Runs the root chunk once, adopts its first returned value as the export table, and reports the
+   * remaining values with explicit host capabilities and limits.
    *
    * @param hostContext the capabilities passed to every host call of the invocation
    * @param budget the limits for the initialization invocation
@@ -241,9 +260,6 @@ public final class ScriptInstance implements AutoCloseable {
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
-    if (initialized) {
-      throw new IllegalStateException("Script instance is already initialized");
-    }
 
     beginInvocation();
     try {
@@ -267,7 +283,11 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Invokes a function from the root module's stored export table.
+   * Invokes a function from the bound export table.
+   *
+   * <p>A name the table does not carry, or one whose value is not a function, is reported as {@link
+   * ExecutionResult.RuntimeFailed} and leaves the instance usable: it is a mistake at the call
+   * site, not a failure of the VM.
    *
    * @param name the field name in the export table
    * @param arguments the arguments to pass, in order; a table among them may carry host functions
@@ -275,8 +295,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
-   *     yielded or paused
+   * @throws IllegalStateException if no export table is bound, or the instance is closed, faulted,
+   *     executing, yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(String name, List<LuauValue> arguments) {
@@ -293,8 +313,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
-   *     yielded or paused
+   * @throws IllegalStateException if no export table is bound, or the instance is closed, faulted,
+   *     executing, yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -312,8 +332,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
-   *     yielded or paused
+   * @throws IllegalStateException if no export table is bound, or the instance is closed, faulted,
+   *     executing, yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -332,8 +352,8 @@ public final class ScriptInstance implements AutoCloseable {
    * @return the execution result
    * @throws IllegalArgumentException if the name is blank, longer than 256 characters or contains
    *     NUL
-   * @throws IllegalStateException if the instance is not initialized, closed, faulted, executing,
-   *     yielded or paused
+   * @throws IllegalStateException if no export table is bound, or the instance is closed, faulted,
+   *     executing, yielded or paused
    * @throws NullPointerException if an argument is null or {@code arguments} contains null
    */
   public synchronized ExecutionResult invokeExport(
@@ -349,8 +369,8 @@ public final class ScriptInstance implements AutoCloseable {
     Objects.requireNonNull(arguments, "arguments");
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
-    if (!initialized) {
-      throw new IllegalStateException("Script instance is not initialized");
+    if (!exportsBound) {
+      throw new IllegalStateException("Script instance has no export table");
     }
 
     var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
@@ -374,6 +394,51 @@ public final class ScriptInstance implements AutoCloseable {
       throw throwable;
     } finally {
       running = false;
+    }
+  }
+
+  /**
+   * Adopts one return value of the most recent root execution as the export table.
+   *
+   * <p>This is the explicit form of what {@link #initialize} does with the first value: the value
+   * at {@code index} in the most recent {@link #execute} or {@link #initialize} result becomes the
+   * table {@link #invokeExport(String, List)} reads names from. The value is retained as the VM
+   * holds it, so a table that carries functions can be adopted even though a function cannot cross
+   * the value boundary as data. Adopting another table replaces the previous one.
+   *
+   * <p>The index counts the values the root chunk returned in that run, starting at 0. A later root
+   * execution releases the values, after which only {@code initialize} or a bound table remains
+   * available.
+   *
+   * @param index the 0-based position of the returned value to adopt
+   * @throws IllegalArgumentException if {@code index} is negative, out of range, or the value is
+   *     not a table
+   * @throws IllegalStateException if no root execution completed since the instance was created or
+   *     reset, or the instance is closed, faulted, executing, yielded or paused
+   */
+  public synchronized void bindExports(int index) {
+    checkOwnerThread();
+    checkUsable();
+    if (index < 0) {
+      throw new IllegalArgumentException("Return value index must not be negative");
+    }
+    int status;
+    try {
+      status = NativeBindings.bindExports(nativeHandle, index);
+    } catch (RuntimeException | Error throwable) {
+      faulted = true;
+      throw new IllegalStateException("Native Luau export binding failed", throwable);
+    }
+    switch (status) {
+      case 0 -> exportsBound = true;
+      case 1 ->
+          throw new IllegalStateException(
+              "The instance has not completed a root execution since it was created or reset");
+      case 2 ->
+          throw new IllegalArgumentException("Root execution returned no value at index " + index);
+      case 3 ->
+          throw new IllegalArgumentException("The value at index " + index + " is not a table");
+      default -> throw new IllegalStateException("Native Luau export binding failed");
     }
   }
 
@@ -483,9 +548,15 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
-   * Returns whether the VM rejected an invocation and now requires a reset.
+   * Returns whether the instance itself can no longer be used.
    *
-   * @return {@code true} when every invocation is refused until the instance is reset
+   * <p>A script error, a host function failure, a rejected value, a reached limit and a debugger
+   * termination do not make the instance unusable; they arrive as an {@link ExecutionResult} and
+   * the instance keeps its globals and its export table. This reports the rarer case, a failure of
+   * the native boundary that left no sound VM behind, and every invocation is refused until the
+   * instance is reset or closed.
+   *
+   * @return {@code true} when the VM is unusable and every invocation is refused until it is reset
    * @throws IllegalStateException if the instance is closed or called from another thread
    */
   public synchronized boolean isFaulted() {
@@ -595,9 +666,9 @@ public final class ScriptInstance implements AutoCloseable {
   /**
    * Replaces the VM with a clean one built from the same compiled bytecode.
    *
-   * <p>Globals, module caches and the export table are dropped, the fault flag and the initialized
-   * flag are cleared, and resolved breakpoints are carried over to the new VM. A suspended yield is
-   * discarded. The instance stays usable from its owner thread only.
+   * <p>Globals, module caches and the export table are dropped, the fault flag and the export
+   * binding are cleared, and resolved breakpoints are carried over to the new VM. A suspended yield
+   * is discarded. The instance stays usable from its owner thread only.
    *
    * @throws IllegalStateException if the instance is closed, still executing, paused in the
    *     debugger, or called from another thread
@@ -635,7 +706,7 @@ public final class ScriptInstance implements AutoCloseable {
       nativeHandle = replacement;
       hostRegistry = replacementRegistry;
       faulted = false;
-      initialized = false;
+      exportsBound = false;
       clearPause();
       clearYield();
       debugger.reapplyAfterReset();
@@ -845,7 +916,6 @@ public final class ScriptInstance implements AutoCloseable {
       clearPause();
       throw new LinkageError("Native debugger termination returned an invalid result");
     }
-    faulted = true;
     clearPause();
     return result;
   }
@@ -868,12 +938,10 @@ public final class ScriptInstance implements AutoCloseable {
 
     clearPause();
     clearYield();
-    if (result instanceof ExecutionResult.Completed) {
-      if (operation == PausedOperation.INITIALIZE) {
-        initialized = true;
-      }
-    } else {
-      faulted = true;
+    if (result instanceof ExecutionResult.Completed && operation == PausedOperation.INITIALIZE) {
+      // The native side adopts a leading table; an initialization without one leaves an earlier
+      // binding in place, so the flag comes from the VM rather than from the result type.
+      exportsBound = NativeBindings.hasExports(nativeHandle);
     }
   }
 

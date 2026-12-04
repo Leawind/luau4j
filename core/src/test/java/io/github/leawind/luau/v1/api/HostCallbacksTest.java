@@ -88,8 +88,10 @@ class HostCallbacksTest {
       var result = instance.execute();
       var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, result);
       assertEquals("Luau execution was interrupted by the host callbacks", failed.message());
-      assertTrue(instance.isFaulted());
-      assertEquals(3, safepoints.get());
+      assertFalse(instance.isFaulted());
+      // The interrupted thread is reset, so the same chunk runs again and is interrupted again.
+      assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
+      assertEquals(4, safepoints.get());
     }
   }
 

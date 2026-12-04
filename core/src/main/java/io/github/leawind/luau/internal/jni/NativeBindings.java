@@ -107,6 +107,10 @@ public final class NativeBindings {
       long maxHostCalls,
       long maxHostOutputBytes);
 
+  public static native int bindExports(long handle, int index);
+
+  public static native boolean hasExports(long handle);
+
   public static native int setBreakpoint(
       long handle, byte[] moduleNameUtf8, int line, boolean enabled);
 

@@ -362,6 +362,9 @@ struct NativeScriptInstance
     jobject hostRegistry = nullptr;
     jobject hostCallbacks = nullptr;
     jobject currentHostContext = nullptr;
+    // Set only when the VM itself cannot be used any more, which takes a failed boundary crossing
+    // rather than a Luau outcome: a script error, a reached limit or a debugger termination leaves
+    // the VM fully usable.
     bool faulted = false;
     bool initialized = false;
     bool paused = false;
@@ -379,6 +382,10 @@ struct NativeScriptInstance
     std::optional<PauseSnapshot> pauseSnapshot;
     std::vector<lua_State*> pausedThreads;
     int exportsRef = -1;
+    // The return values of the most recent root execution, retained so the host can adopt one of
+    // them as the export table after the run. The next root execution releases them.
+    int lastResultRef = -1;
+    int lastResultCount = 0;
     std::unordered_map<jint, MetatableEntry> metatableRefs;
     std::vector<std::unique_ptr<HostFunctionHandle>> hostFunctions;
     std::string creationError;
@@ -538,6 +545,44 @@ struct NativeScriptInstance
         }
         debugState.functionHandles.clear();
         debugState.functionRefs.clear();
+    }
+
+    /** Releases the return values of the most recent root execution. */
+    void clearLastResult()
+    {
+        if (lastResultRef != -1 && globalState != nullptr)
+            lua_unref(globalState.get(), lastResultRef);
+        lastResultRef = -1;
+        lastResultCount = 0;
+    }
+
+    /** Retains the values on the thread stack so a later bindExports can adopt one of them. */
+    void retainLastResult(lua_State* stack)
+    {
+        clearLastResult();
+        const int count = lua_gettop(stack);
+        if (count <= 0)
+            return;
+        lua_createtable(stack, count, 0);
+        for (int index = 1; index <= count; ++index)
+        {
+            lua_pushvalue(stack, index);
+            lua_rawseti(stack, -2, index);
+        }
+        lastResultRef = lua_ref(stack, -1);
+        lastResultCount = count;
+        lua_pop(stack, 1);
+    }
+
+    /** Adopts the table at the given stack index as the export table invokeExport reads names from. */
+    void adoptExports(lua_State* stack, int index)
+    {
+        if (exportsRef != -1 && globalState != nullptr)
+            lua_unref(globalState.get(), exportsRef);
+        lua_pushvalue(stack, index);
+        exportsRef = lua_ref(stack, -1);
+        lua_pop(stack, 1);
+        initialized = true;
     }
 
     JNIEnv* environment() const
@@ -1591,6 +1636,27 @@ void clearSingleStep(NativeScriptInstance& instance)
     instance.stepStartDepth = 0;
     instance.stepActiveThread = nullptr;
     instance.stepDormantDepth = 0;
+}
+
+/**
+ * Clears everything one settled invocation left behind, so the VM stays usable after it. Upstream
+ * keeps the state usable after a failed call too; only the thread that ran is reset.
+ */
+void settleFailedExecution(NativeScriptInstance& instance)
+{
+    lua_resetthread(instance.thread);
+    instance.loadingModules.clear();
+    instance.pauseSnapshot.reset();
+    instance.pausedThreads.clear();
+    instance.releaseDebugFunctions();
+    instance.paused = false;
+    instance.skipBreakpointOnce = false;
+    instance.activeOperation = ActiveOperation::None;
+    instance.currentHostContext = nullptr;
+    instance.clearLastResult();
+    instance.context.pauseRequested.store(false);
+    instance.context.terminateRequested.store(false);
+    clearSingleStep(instance);
 }
 
 void appendPausedParent(NativeScriptInstance& instance, lua_State* child, lua_State* parent)
@@ -3327,21 +3393,18 @@ bool executionSuspended(int status)
     return status == EXECUTION_PAUSED || status == EXECUTION_YIELDED;
 }
 
-jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executionStatus, bool captureExports)
+jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executionStatus, int exportIndex, bool retainResults)
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
     if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED && context.hostInterrupt)
     {
         context.lastStatus = EXECUTION_RUNTIME_FAILED;
-        instance.paused = false;
-        instance.pauseSnapshot.reset();
-        instance.pausedThreads.clear();
-        lua_singlestep(thread, false);
-        clearSingleStep(instance);
-        return newNativeExecutionResult(
+        jobject result = newNativeExecutionResult(
             env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau execution was interrupted by the host callbacks", context.elapsedNanos, context
         );
+        settleFailedExecution(instance);
+        return result;
     }
 
     if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED)
@@ -3350,14 +3413,10 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         if (!instance.pauseSnapshot.has_value())
         {
             context.lastStatus = EXECUTION_RUNTIME_FAILED;
-            instance.releaseDebugFunctions();
-            instance.paused = false;
-            instance.pausedThreads.clear();
-            lua_singlestep(thread, false);
-            clearSingleStep(instance);
-            return newNativeExecutionResult(
-                env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau paused without debugger state", context.elapsedNanos, context
-            );
+            jobject result =
+                newNativeExecutionResult(env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau paused without debugger state", context.elapsedNanos, context);
+            settleFailedExecution(instance);
+            return result;
         }
         return newNativeExecutionResult(env, EXECUTION_PAUSED, nullptr, {}, context.elapsedNanos, context, &*instance.pauseSnapshot);
     }
@@ -3379,10 +3438,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
             if (env->ExceptionCheck())
                 return nullptr;
             context.lastStatus = valueContext.limitExceeded ? EXECUTION_VALUE_LIMIT : EXECUTION_VALUE_ERROR;
-            lua_resetthread(thread);
-            instance.loadingModules.clear();
-            instance.activeOperation = ActiveOperation::None;
-            return newNativeExecutionResult(
+            jobject result = newNativeExecutionResult(
                 env,
                 context.lastStatus,
                 nullptr,
@@ -3390,6 +3446,8 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
                 context.elapsedNanos,
                 context
             );
+            settleFailedExecution(instance);
+            return result;
         }
         context.lastStatus = EXECUTION_YIELDED;
         jobject result = newNativeExecutionResult(env, EXECUTION_YIELDED, values, {}, context.elapsedNanos, context);
@@ -3414,32 +3472,28 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         );
         if (errorValue != nullptr)
             env->DeleteLocalRef(errorValue);
+        settleFailedExecution(instance);
         return result;
     }
 
-    if (captureExports)
+    // Upstream leaves every returned value on the stack; the host adopts one of them as the export
+    // table and receives the others as data.
+    if (retainResults)
+        instance.retainLastResult(thread);
+    if (exportIndex >= 1 && exportIndex <= lua_gettop(thread) && lua_type(thread, exportIndex) == LUA_TTABLE)
     {
-        if (lua_gettop(thread) != 1 || lua_type(thread, 1) != LUA_TTABLE)
-        {
-            context.lastStatus = EXECUTION_RUNTIME_FAILED;
-            return newNativeExecutionResult(
-                env, EXECUTION_RUNTIME_FAILED, nullptr, "Root module must return exactly one export table", context.elapsedNanos, context
-            );
-        }
-        lua_setreadonly(thread, 1, true);
-        instance.exportsRef = lua_ref(thread, 1);
+        instance.adoptExports(thread, exportIndex);
+        lua_remove(thread, exportIndex);
     }
 
     ValueCodecContext valueContext;
-    jobjectArray values = newNativeValueArray(env, thread, captureExports ? 0 : lua_gettop(thread), valueContext);
+    jobjectArray values = newNativeValueArray(env, thread, lua_gettop(thread), valueContext);
     if (values == nullptr)
     {
         if (env->ExceptionCheck())
-        {
             return nullptr;
-        }
         context.lastStatus = valueContext.limitExceeded ? EXECUTION_VALUE_LIMIT : EXECUTION_VALUE_ERROR;
-        return newNativeExecutionResult(
+        jobject result = newNativeExecutionResult(
             env,
             context.lastStatus,
             nullptr,
@@ -3447,11 +3501,11 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
             context.elapsedNanos,
             context
         );
+        settleFailedExecution(instance);
+        return result;
     }
     if (env->ExceptionCheck())
-    {
         return nullptr;
-    }
     context.lastStatus = EXECUTION_COMPLETED;
     jobject result = newNativeExecutionResult(env, EXECUTION_COMPLETED, values, {}, context.elapsedNanos, context);
     env->DeleteLocalRef(values);
@@ -3502,8 +3556,8 @@ jobject terminatePausedExecution(JNIEnv* env, NativeScriptInstance& instance, st
     instance.skipBreakpointOnce = false;
     instance.activeOperation = ActiveOperation::None;
     instance.currentHostContext = nullptr;
+    instance.clearLastResult();
     clearSingleStep(instance);
-    instance.faulted = true;
     instance.context.pauseRequested.store(false);
     instance.context.terminateRequested.store(false);
     instance.context.lastStatus = EXECUTION_TERMINATED;
@@ -3519,11 +3573,12 @@ jobject executeChunk(
     uint64_t maxInterruptChecks,
     uint64_t maxHostCalls,
     uint64_t maxHostOutputBytes,
-    bool captureExports = false
+    int exportIndex = -1
 )
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
+    instance.clearLastResult();
     prepareExecution(context, maxRuntimeNanos, maxInterruptChecks, maxHostCalls, maxHostOutputBytes);
 
     const int loadStatus = luau_load(thread, chunk.c_str(), bytecode.data(), bytecode.size(), 0);
@@ -3537,6 +3592,7 @@ jobject executeChunk(
             newNativeExecutionResult(env, context.lastStatus, nullptr, luaError(thread), context.elapsedNanos, context, nullptr, errorValue);
         if (errorValue != nullptr)
             env->DeleteLocalRef(errorValue);
+        settleFailedExecution(instance);
         return result;
     }
     rememberModuleClosure(instance, thread, chunk, -1);
@@ -3544,7 +3600,7 @@ jobject executeChunk(
     startExecutionSegment(thread, context);
     const int executionStatus = lua_resume(thread, nullptr, 0);
     finishExecutionSegment(context);
-    return finishExecution(env, instance, executionStatus, captureExports);
+    return finishExecution(env, instance, executionStatus, exportIndex, true);
 }
 struct CompilationDiagnosticData
 {
@@ -5480,7 +5536,7 @@ extern "C"
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
         }
-        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && !executionSuspended(instance->context.lastStatus)))
+        if (result == nullptr)
             instance->faulted = true;
         return result;
     }
@@ -5498,7 +5554,7 @@ extern "C"
         using namespace leawind::luau;
 
         auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
-        if (instance == nullptr || instance->faulted || instance->initialized || invocationSuspended(*instance))
+        if (instance == nullptr || instance->faulted || invocationSuspended(*instance))
         {
             throwNativeException(env, "Script instance cannot be initialized in its current state");
             return nullptr;
@@ -5529,7 +5585,7 @@ extern "C"
             static_cast<uint64_t>(maxInterruptChecks),
             static_cast<uint64_t>(maxHostCalls),
             static_cast<uint64_t>(maxHostOutputBytes),
-            true
+            1
         );
         instance->currentHostContext = nullptr;
         if (!executionSuspended(instance->context.lastStatus))
@@ -5537,10 +5593,8 @@ extern "C"
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
         }
-        if (result == nullptr || (instance->context.lastStatus != EXECUTION_COMPLETED && !executionSuspended(instance->context.lastStatus)))
+        if (result == nullptr)
             instance->faulted = true;
-        else if (instance->context.lastStatus == EXECUTION_COMPLETED)
-            instance->initialized = true;
         return result;
     }
 
@@ -5594,11 +5648,14 @@ extern "C"
         lua_remove(instance->thread, -2);
         if (lua_type(instance->thread, -1) != LUA_TFUNCTION)
         {
+            // A name the export table does not carry is a host mistake, not a broken VM: upstream
+            // keeps the state usable after a lookup that yields nothing.
             instance->context.lastStatus = EXECUTION_RUNTIME_FAILED;
-            instance->faulted = true;
-            return newNativeExecutionResult(
+            jobject result = newNativeExecutionResult(
                 env, EXECUTION_RUNTIME_FAILED, nullptr, "Export is missing or is not a function: " + exportName, 0, instance->context
             );
+            settleFailedExecution(*instance);
+            return result;
         }
 
         const jsize argumentCount = env->GetArrayLength(arguments);
@@ -5623,14 +5680,56 @@ extern "C"
         const int executionStatus = lua_resume(instance->thread, nullptr, argumentCount);
         finishExecutionSegment(context);
         instance->currentHostContext = nullptr;
-        jobject result = finishExecution(env, *instance, executionStatus, false);
+        jobject result = finishExecution(env, *instance, executionStatus, -1, false);
         if (!executionSuspended(context.lastStatus))
-        {
             instance->activeOperation = ActiveOperation::None;
-            if (result == nullptr || context.lastStatus != EXECUTION_COMPLETED)
-                instance->faulted = true;
-        }
+        if (result == nullptr)
+            instance->faulted = true;
         return result;
+    }
+
+    /**
+     * Adopts one return value of the most recent root execution as the export table.
+     *
+     * <p>Returns 0 on success, 1 when no root execution left values to adopt, 2 when the index is
+     * out of range and 3 when the value is not a table.
+     */
+    jint bindExportsImpl(JNIEnv* env, jlong handle, jint index)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || invocationSuspended(*instance))
+        {
+            throwNativeException(env, "Script instance cannot bind exports in its current state");
+            return -1;
+        }
+        if (instance->lastResultRef == -1)
+            return 1;
+        if (index < 0 || index >= instance->lastResultCount)
+            return 2;
+
+        lua_State* thread = instance->thread;
+        lua_resetthread(thread);
+        lua_getref(thread, instance->lastResultRef);
+        lua_rawgeti(thread, -1, index + 1);
+        lua_remove(thread, -2);
+        if (lua_type(thread, -1) != LUA_TTABLE)
+        {
+            lua_pop(thread, 1);
+            return 3;
+        }
+        instance->adoptExports(thread, -1);
+        lua_pop(thread, 1);
+        return 0;
+    }
+
+    jboolean hasExportsImpl(JNIEnv*, jlong handle)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        return instance != nullptr && instance->initialized ? JNI_TRUE : JNI_FALSE;
     }
 
     jint gcImpl(JNIEnv* env, jlong handle, jint operation, jint data)
@@ -5975,17 +6074,17 @@ extern "C"
         finishExecutionSegment(instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
+        jobject result = finishExecution(
+            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
+        );
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->skipBreakpointOnce = false;
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
-            if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
-                instance->faulted = true;
-            else if (operation == ActiveOperation::Initialize)
-                instance->initialized = true;
         }
+        if (result == nullptr)
+            instance->faulted = true;
         return result;
     }
 
@@ -6036,16 +6135,16 @@ extern "C"
         finishExecutionSegment(instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
+        jobject result = finishExecution(
+            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
+        );
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
-            if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
-                instance->faulted = true;
-            else if (operation == ActiveOperation::Initialize)
-                instance->initialized = true;
         }
+        if (result == nullptr)
+            instance->faulted = true;
         return result;
     }
 
@@ -6088,16 +6187,16 @@ extern "C"
         finishExecutionSegment(instance->context);
         instance->currentHostContext = nullptr;
 
-        jobject result = finishExecution(env, *instance, executionStatus, operation == ActiveOperation::Initialize);
+        jobject result = finishExecution(
+            env, *instance, executionStatus, operation == ActiveOperation::Initialize ? 1 : -1, operation != ActiveOperation::InvokeExport
+        );
         if (!executionSuspended(instance->context.lastStatus))
         {
             instance->loadingModules.erase(instance->rootModuleName);
             instance->activeOperation = ActiveOperation::None;
-            if (result == nullptr || instance->context.lastStatus != EXECUTION_COMPLETED)
-                instance->faulted = true;
-            else if (operation == ActiveOperation::Initialize)
-                instance->initialized = true;
         }
+        if (result == nullptr)
+            instance->faulted = true;
         return result;
     }
 
@@ -6349,6 +6448,46 @@ extern "C"
                 );
             }
         );
+    }
+
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_bindExports(JNIEnv* env, jclass, jlong handle, jint index)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return bindExportsImpl(env, handle, index);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return -1;
+    }
+
+    JNIEXPORT jboolean JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_hasExports(JNIEnv* env, jclass, jlong handle)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return hasExportsImpl(env, handle);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return JNI_FALSE;
     }
 
     JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setBreakpoint(

@@ -60,8 +60,10 @@ try (var chunk = compilation.chunk().orElseThrow();
 }
 ```
 
-The root module must return a table.
-`initialize()` runs its top-level code once and keeps that table, and `invokeExport(name, arguments)` calls a function from it.
+The root module returns its export table as its first value.
+`initialize()` runs its top-level code and adopts that table, and `invokeExport(name, arguments)` calls a function from it.
+The table is not frozen, so a module keeps writing to it.
+`execute()` runs the root chunk without adopting anything, and `bindExports(index)` adopts a returned table explicitly.
 
 A script reaches Java only through what the host supplies: data and behaviour.
 A host table carries methods, and its metatable defines the operators a script applies to it.
@@ -84,7 +86,8 @@ The heap limit is fixed per instance.
 One invocation runs under a budget of wall-clock time, safepoint checks, host calls and host output bytes; `ExecutionBudget.DEFAULT` is 250 ms, a million checks, ten thousand calls and 1 MiB.
 
 `ExecutionResult` says what happened: `Completed` with the returned values, `Yielded` when the script suspended itself, `Paused` in the debugger, `RuntimeFailed` with the error value Luau raised, `LimitExceeded` naming the limit, or `Terminated`.
-A failure leaves the instance faulted, and it refuses further calls until `reset()` builds a clean VM from the same bytecode and configuration.
+A failed call leaves the instance usable: its thread is reset and its globals survive, so a script may fail and run again.
+`isFaulted()` reports the rarer case of a broken native boundary, and `reset()` rebuilds the VM from the same bytecode and configuration.
 An instance belongs to the thread that created it.
 
 ## Luau interfaces
