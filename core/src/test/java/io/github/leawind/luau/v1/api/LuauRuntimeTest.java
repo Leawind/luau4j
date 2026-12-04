@@ -1,5 +1,6 @@
 package io.github.leawind.luau.v1.api;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -15,6 +16,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
@@ -362,24 +364,34 @@ class LuauRuntimeTest {
   @Test
   void rejectsHeapLimitsOutsideTheSupportedRange() {
     assertEquals(
-        "VM memory limit must be between 16777216 and 1073741824 bytes",
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new InstanceConfig(InstanceConfig.MIN_MEMORY_BYTES - 1))
-            .getMessage());
+        "VM memory limit must be positive and at most 1073741824 bytes",
+        assertThrows(IllegalArgumentException.class, () -> new InstanceConfig(0)).getMessage());
     assertEquals(
-        "VM memory limit must be between 16777216 and 1073741824 bytes",
+        "VM memory limit must be positive and at most 1073741824 bytes",
         assertThrows(
                 IllegalArgumentException.class,
                 () -> new InstanceConfig(InstanceConfig.MAX_MEMORY_BYTES + 1))
             .getMessage());
 
-    assertEquals(
-        InstanceConfig.MIN_MEMORY_BYTES,
-        new InstanceConfig(InstanceConfig.MIN_MEMORY_BYTES).maxMemoryBytes());
+    // lua_newstate takes any allocator, so a small heap is a decision for the host, not a limit
+    // this runtime imposes.
+    assertEquals(1024L * 1024, new InstanceConfig(1024L * 1024).maxMemoryBytes());
     assertEquals(
         InstanceConfig.MAX_MEMORY_BYTES,
         new InstanceConfig(InstanceConfig.MAX_MEMORY_BYTES).maxMemoryBytes());
+  }
+
+  @Test
+  void runsAChunkInASmallHeap() {
+    var compilation = LuauRuntime.compile("small", "return 1 + 1");
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance(new InstanceConfig(1024L * 1024))) {
+      assertEquals(
+          List.of(new LuauNumber(2)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+    }
   }
 
   @Test
@@ -487,23 +499,32 @@ class LuauRuntimeTest {
       var echoed =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("echo", List.of(input)));
-      assertEquals(List.of(input), echoed.values());
+      LuauTable echoedTable = assertInstanceOf(LuauTable.class, echoed.values().get(0));
+      assertEquals(new LuauString("值😀"), echoedTable.field("键😀 ").orElseThrow());
+      assertEquals(
+          LuauTable.sequence(
+              List.of(new LuauNumber(1), new LuauBoolean(false), new LuauString(""))),
+          echoedTable.field("items").orElseThrow());
+      assertArrayEquals(
+          new byte[] {0, 1, -1},
+          assertInstanceOf(LuauBufferRef.class, echoedTable.field("payload").orElseThrow())
+              .bytes());
+      assertArrayEquals(
+          new byte[0],
+          assertInstanceOf(LuauBufferRef.class, echoedTable.field("empty").orElseThrow()).bytes());
 
       var created =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("create", List.of()));
+      LuauTable createdTable = assertInstanceOf(LuauTable.class, created.values().get(0));
+      assertEquals(new LuauString("值"), createdTable.field("键😀").orElseThrow());
       assertEquals(
-          List.of(
-              LuauTable.of(
-                  Map.of(
-                      "键😀",
-                      new LuauString("值"),
-                      "items",
-                      LuauTable.sequence(
-                          List.of(new LuauNumber(1), new LuauBoolean(true), new LuauString(""))),
-                      "payload",
-                      new LuauBuffer(new byte[] {0, 'L', 'u', 'a', 'u'})))),
-          created.values());
+          LuauTable.sequence(List.of(new LuauNumber(1), new LuauBoolean(true), new LuauString(""))),
+          createdTable.field("items").orElseThrow());
+      assertArrayEquals(
+          new byte[] {0, 'L', 'u', 'a', 'u'},
+          assertInstanceOf(LuauBufferRef.class, createdTable.field("payload").orElseThrow())
+              .bytes());
     }
   }
 
@@ -613,7 +634,7 @@ class LuauRuntimeTest {
   }
 
   @Test
-  void reportsOversizedReturnBufferAsValueCodecLimit() {
+  void handsABufferBackAsAHandleInsteadOfCopyingItsBytes() {
     var compilation =
         LuauRuntime.compile(
             "large-return-value",
@@ -627,14 +648,14 @@ class LuauRuntimeTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
-      var exceeded =
+      // A buffer is a reference upstream, so even a buffer beyond the data budget crosses as the
+      // value the VM holds rather than as a copy of its bytes.
+      var completed =
           assertInstanceOf(
-              ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
-      assertEquals(ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, exceeded.kind());
-      assertTrue(exceeded.message().contains("buffer byte"));
-      assertFalse(instance.isFaulted());
-      assertInstanceOf(
-          ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
+              ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
+      assertEquals(1, completed.values().size());
+      var buffer = assertInstanceOf(LuauBufferRef.class, completed.values().get(0));
+      assertEquals(1024 * 1024 + 1, buffer.length());
     }
   }
 

@@ -42,8 +42,10 @@ public interface HostCallbacks {
    * library, and a non-negative one marks a GC phase; the value is forwarded unchanged.
    *
    * <p>Interrupting ends the current resume at this safepoint, the way Luau's own {@code lua_break}
-   * does. When it ends the invocation, the result is {@link ExecutionResult.RuntimeFailed} and the
-   * instance is faulted. A hook that fails is read as an interrupt.
+   * does, so the invocation is suspended and the result is {@link ExecutionResult.Paused} with
+   * {@link io.github.leawind.luau.v1.api.debug.PauseInfo.Reason#HOST_INTERRUPT}. The suspended
+   * invocation can be resumed, stepped or terminated through its debugger, and the VM stays usable
+   * either way. A hook that fails is read as an interrupt.
    *
    * @param gcState the safepoint state, negative outside the collector
    * @return {@code true} to interrupt the running script at this safepoint, {@code false} to

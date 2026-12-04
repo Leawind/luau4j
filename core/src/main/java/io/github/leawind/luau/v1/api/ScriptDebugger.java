@@ -676,9 +676,10 @@ public final class ScriptDebugger {
   }
 
   /**
-   * Discards the paused invocation and faults the instance.
+   * Discards the paused invocation.
    *
-   * <p>Only resetting or closing the instance remains possible afterwards.
+   * <p>The invocation ends as {@link ExecutionResult.Terminated}; the instance keeps its VM, so the
+   * next invocation runs normally.
    *
    * @return a result that reports the termination
    * @throws IllegalStateException if the instance is closed, faulted, executing or not paused, or a
@@ -744,7 +745,7 @@ public final class ScriptDebugger {
       NativeDebugFunction closure =
           new NativeDebugFunction(
               requireFunction(function), EMPTY_BYTES, EMPTY_BYTES, -1, 0, -1, 0);
-      return new NativeDebugValue(1, null, closure, null, EMPTY_BYTES, EMPTY_BYTES);
+      return new NativeDebugValue(1, null, closure, null, EMPTY_BYTES, EMPTY_BYTES, 0);
     }
     if (value instanceof LuauValue data) {
       return new NativeDebugValue(
@@ -753,7 +754,8 @@ public final class ScriptDebugger {
           null,
           null,
           EMPTY_BYTES,
-          EMPTY_BYTES);
+          EMPTY_BYTES,
+          0);
     }
     if (value instanceof DebugThread) {
       throw new IllegalArgumentException(
@@ -879,7 +881,10 @@ public final class ScriptDebugger {
       case 1 -> decodeFunction(nativeValue.function());
       case 2 -> decodeThread(nativeValue.thread());
       case 3 ->
-          new DebugOpaque(text(nativeValue.typeNameUtf8()), text(nativeValue.descriptionUtf8()));
+          new DebugOpaque(
+              text(nativeValue.typeNameUtf8()),
+              text(nativeValue.descriptionUtf8()),
+              nativeValue.identity());
       default -> throw new LinkageError("Unknown native debug value kind: " + nativeValue.kind());
     };
   }

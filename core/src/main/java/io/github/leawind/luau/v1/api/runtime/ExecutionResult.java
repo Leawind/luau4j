@@ -98,16 +98,23 @@ public sealed interface ExecutionResult
   /**
    * Execution stopped because a hard resource limit was reached.
    *
+   * <p>When the runtime stopped the resume by raising the limit as a Luau error, the value Luau
+   * raised travels here as well: it holds the script location, and the message is its text. A limit
+   * the runtime had to stop the resume for reports no value, because Luau raised none.
+   *
    * @param kind the limit that stopped execution
-   * @param message a human-readable explanation
+   * @param message the error text, empty when there is none
+   * @param errorValue the value Luau raised for the limit, empty when it raised none
    * @param metrics the resource usage at the point the limit was hit
    */
-  record LimitExceeded(Kind kind, String message, ExecutionMetrics metrics)
+  record LimitExceeded(
+      Kind kind, String message, Optional<ErrorValue> errorValue, ExecutionMetrics metrics)
       implements ExecutionResult {
     /** Rejects null arguments. */
     public LimitExceeded {
       Objects.requireNonNull(kind, "kind");
       Objects.requireNonNull(message, "message");
+      Objects.requireNonNull(errorValue, "errorValue");
       Objects.requireNonNull(metrics, "metrics");
     }
 

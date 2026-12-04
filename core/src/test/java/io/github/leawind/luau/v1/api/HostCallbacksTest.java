@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
@@ -91,12 +92,20 @@ class HostCallbacksTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = createInstance(chunk, callbacks)) {
-      var result = instance.execute();
-      var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, result);
-      assertEquals("Luau execution was interrupted by the host callbacks", failed.message());
+      // An interrupt is a break, which upstream reports as LUA_BREAK: the invocation is suspended
+      // and stays resumable instead of failing.
+      var paused = assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
+      assertEquals(PauseInfo.Reason.HOST_INTERRUPT, paused.pauseInfo().reason());
       assertFalse(instance.isFaulted());
-      // The interrupted thread is reset, so the same chunk runs again and is interrupted again.
-      assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
+      assertTrue(instance.debugger().isPaused());
+
+      // Discarding the suspended invocation leaves the VM usable, so the same chunk runs again and
+      // is interrupted again at the next safepoint the hook accepts.
+      assertInstanceOf(ExecutionResult.Terminated.class, instance.debugger().terminate());
+      assertFalse(instance.isFaulted());
+      var pausedAgain = assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
+      assertEquals(PauseInfo.Reason.HOST_INTERRUPT, pausedAgain.pauseInfo().reason());
+      instance.debugger().terminate();
       assertEquals(4, safepoints.get());
     }
   }

@@ -16,10 +16,11 @@ import java.util.Objects;
  * when negative, and the peak may not be below the current memory.
  *
  * @param runtime the accumulated wall-clock runtime
- * @param interruptChecks the number of Luau interrupt checks
+ * @param interruptChecks the number of times the VM reached a safepoint and called its interrupt
+ *     callback, which is the only count of them an embedder can observe
  * @param currentMemoryBytes the VM memory in use when the invocation settled
- * @param peakMemoryBytes the highest VM memory usage observed, never below {@code
- *     currentMemoryBytes}
+ * @param peakMemoryBytes the highest VM memory usage the invocation observed, measured from the
+ *     level the invocation started at, never below {@code currentMemoryBytes}
  * @param hostCalls the number of host calls
  * @param hostOutputBytes the number of bytes host functions emitted
  */
@@ -45,6 +46,10 @@ public record ExecutionMetrics(
 
   /**
    * Returns the combined usage of this invocation and another one.
+   *
+   * <p>The operands are the metrics of two different invocations. A result of resuming a suspended
+   * invocation already reports that whole invocation, pause included, so the metrics of a pause and
+   * of the resume that followed it describe the same work and must not be added.
    *
    * <p>Runtime, interrupt checks, host calls and host output are added, saturating at {@link
    * Long#MAX_VALUE}. Memory is a level rather than an amount: the current level is taken from

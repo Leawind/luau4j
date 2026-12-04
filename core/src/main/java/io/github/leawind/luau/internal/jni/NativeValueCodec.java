@@ -4,6 +4,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauHandle;
@@ -30,6 +31,7 @@ public final class NativeValueCodec {
   static final int FUNCTION_KIND = 8;
   static final int REFERENCE_KIND = 9;
   static final int TABLE_REFERENCE_KIND = 10;
+  static final int BUFFER_REFERENCE_KIND = 11;
 
   private static final int NIL = 0;
   private static final int BOOLEAN = 1;
@@ -40,6 +42,7 @@ public final class NativeValueCodec {
   private static final int VECTOR = 7;
   private static final int REFERENCE = REFERENCE_KIND;
   private static final int TABLE_REFERENCE = TABLE_REFERENCE_KIND;
+  private static final int BUFFER_REFERENCE = BUFFER_REFERENCE_KIND;
   private static final int MAX_DEPTH = 32;
   private static final int MAX_NODES = 10_000;
   private static final int MAX_STRING_BYTES = 512 * 1024;
@@ -90,25 +93,26 @@ public final class NativeValueCodec {
       List<? extends LuauMember> values, HandleRegistry handles) {
     Budget budget = new Budget();
     return values.stream()
-        .map(value -> toNativeMember(value, handles, budget, 0, false))
+        .map(value -> toNativeMember(value, handles, budget, 0))
         .toArray(NativeValue[]::new);
   }
 
   /**
    * Encodes one value that reaches a VM as a Luau error object.
    *
-   * <p>An error value is plain data: a table that carries a metatable, and a host function, have no
-   * place in it, since the script would receive behaviour rather than data.
+   * <p>Upstream {@code lua_error} raises any value, so an error value crosses the boundary the way
+   * any other value does: a table keeps its metatable and its host functions, and a handle names
+   * the VM value it was taken from.
    *
    * @param value the value a host raises
    * @param handles the reference registry of the VM it reaches
    * @return the encoded value
    * @throws NullPointerException if {@code value} is null
-   * @throws IllegalArgumentException if the value is not plain data or breaks a boundary limit
+   * @throws IllegalArgumentException if the value breaks a boundary limit
+   * @throws IllegalStateException if a handle is closed or belongs to another instance
    */
   public static NativeValue toNativeErrorValue(LuauValue value, HandleRegistry handles) {
-    return toNativeValue(
-        Objects.requireNonNull(value, "error value"), handles, new Budget(), 0, true);
+    return toNativeMember(Objects.requireNonNull(value, "error value"), handles, new Budget(), 0);
   }
 
   /**
@@ -132,10 +136,13 @@ public final class NativeValueCodec {
 
   private static void checkBoundary(LuauMember member, Budget budget, int depth) {
     Objects.requireNonNull(member, "member");
-    if (!(member instanceof LuauValue value) || value instanceof LuauHandle) {
+    // The native side counts every member it pushes, a handle and a host function included, so the
+    // two layers agree on when a transfer is too large.
+    budget.visit(depth);
+    if (member instanceof LuauHandle || member instanceof HostFunction) {
       return;
     }
-    budget.visit(depth);
+    LuauValue value = (LuauValue) member;
     if (value instanceof LuauVector) {
       budget.addVectorBytes();
     } else if (value instanceof LuauString stringValue) {
@@ -217,6 +224,7 @@ public final class NativeValueCodec {
       }
       case REFERENCE -> requireHandles(handles).newFunction(requireReference(value));
       case TABLE_REFERENCE -> requireHandles(handles).newTable(requireReference(value));
+      case BUFFER_REFERENCE -> requireHandles(handles).newBuffer(requireReference(value));
       case TABLE -> {
         NativeValue[] keys = Objects.requireNonNull(value.keys(), "Native table keys");
         NativeValue[] elements = Objects.requireNonNull(value.elements(), "Native table elements");
@@ -227,6 +235,15 @@ public final class NativeValueCodec {
         for (int index = 0; index < keys.length; ++index) {
           LuauValue key = fromNativeValue(keys[index], handles, budget, depth + 1);
           table.entry(key, fromNativeValue(elements[index], handles, budget, depth + 1));
+        }
+        if (value.metatable() != null) {
+          // Only a debug snapshot carries one: a table that reaches the host as data has no
+          // metatable, while the debugger copies it so an object stays readable.
+          LuauValue metatable = fromNativeValue(value.metatable(), handles, budget, depth + 1);
+          if (!(metatable instanceof LuauTable metatableTable)) {
+            throw new IllegalArgumentException("A native table metatable must be a table");
+          }
+          table.metatable(metatableTable);
         }
         yield table.build();
       }
@@ -250,11 +267,6 @@ public final class NativeValueCodec {
     return value.reference();
   }
 
-  private static NativeValue toNativeValue(
-      LuauValue value, HandleRegistry handles, Budget budget, int depth, boolean dataOnly) {
-    return toNativeMember(value, handles, budget, depth, dataOnly);
-  }
-
   /**
    * Encodes one member.
    *
@@ -262,16 +274,17 @@ public final class NativeValueCodec {
    * @param handles the reference registry of the VM it reaches
    * @param budget the boundary accounting of the transfer
    * @param depth the nesting depth of the value
-   * @param dataOnly whether the member must be plain data, which an error object requires
    */
   private static NativeValue toNativeMember(
-      LuauMember member, HandleRegistry handles, Budget budget, int depth, boolean dataOnly) {
+      LuauMember member, HandleRegistry handles, Budget budget, int depth) {
     Objects.requireNonNull(member, "member");
     if (member instanceof LuauHandle handle) {
       budget.visit(depth);
       requireUsable(handle, handles);
       return new NativeValue(
-          handle instanceof LuauFunction ? REFERENCE : TABLE_REFERENCE,
+          handle instanceof LuauFunction
+              ? REFERENCE
+              : handle instanceof LuauBufferRef ? BUFFER_REFERENCE : TABLE_REFERENCE,
           false,
           0,
           0,
@@ -284,9 +297,6 @@ public final class NativeValueCodec {
           null);
     }
     if (member instanceof HostFunction function) {
-      if (dataOnly) {
-        throw new IllegalArgumentException("A Luau error value cannot carry a host function");
-      }
       budget.visit(depth);
       return new NativeValue(
           FUNCTION_KIND, false, 0, 0, 0, 0, 0, 0, null, null, null, null, function);
@@ -333,15 +343,12 @@ public final class NativeValueCodec {
       return new NativeValue(BUFFER, false, 0, 0, 0, 0, 0, 0, bytes, null, null);
     }
     if (value instanceof LuauTable tableValue) {
-      if (dataOnly && tableValue.metatable().isPresent()) {
-        throw new IllegalArgumentException("A Luau error value cannot carry a metatable");
-      }
       NativeValue[] keys = new NativeValue[tableValue.values().size()];
       NativeValue[] elements = new NativeValue[keys.length];
       int index = 0;
       for (Map.Entry<LuauValue, LuauMember> entry : tableValue.values().entrySet()) {
-        keys[index] = toNativeMember(entry.getKey(), handles, budget, depth + 1, dataOnly);
-        elements[index] = toNativeMember(entry.getValue(), handles, budget, depth + 1, dataOnly);
+        keys[index] = toNativeMember(entry.getKey(), handles, budget, depth + 1);
+        elements[index] = toNativeMember(entry.getValue(), handles, budget, depth + 1);
         ++index;
       }
       return new NativeValue(
@@ -358,7 +365,7 @@ public final class NativeValueCodec {
           keys,
           tableValue
               .metatable()
-              .map(metatable -> toNativeMember(metatable, handles, budget, depth + 1, dataOnly))
+              .map(metatable -> toNativeMember(metatable, handles, budget, depth + 1))
               .orElse(null),
           null);
     }

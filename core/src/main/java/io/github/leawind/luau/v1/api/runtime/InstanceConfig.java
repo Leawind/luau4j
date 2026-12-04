@@ -54,7 +54,7 @@ import java.util.Set;
  * constructors are shorthands for a configuration that only limits the heap, with or without
  * globals.
  *
- * @param maxMemoryBytes the hard heap limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
+ * @param maxMemoryBytes the hard heap limit in bytes, positive and at most {@link
  *     #MAX_MEMORY_BYTES}
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
  * @param hostCallbacks the VM callback hooks, never null; {@link HostCallbacks#EMPTY} installs none
@@ -77,9 +77,6 @@ public record InstanceConfig(
     boolean hostTablesReadonly,
     boolean requireGlobal,
     Optional<HostFunction> requireLoader) {
-  /** The smallest heap limit a VM accepts: 16 MiB. */
-  public static final long MIN_MEMORY_BYTES = 16L * 1024 * 1024;
-
   /** The largest heap limit a VM accepts: 1 GiB. */
   public static final long MAX_MEMORY_BYTES = 1024L * 1024 * 1024;
 
@@ -97,13 +94,9 @@ public record InstanceConfig(
    * require} global is left out, and null.
    */
   public InstanceConfig {
-    if (maxMemoryBytes < MIN_MEMORY_BYTES || maxMemoryBytes > MAX_MEMORY_BYTES) {
+    if (maxMemoryBytes <= 0 || maxMemoryBytes > MAX_MEMORY_BYTES) {
       throw new IllegalArgumentException(
-          "VM memory limit must be between "
-              + MIN_MEMORY_BYTES
-              + " and "
-              + MAX_MEMORY_BYTES
-              + " bytes");
+          "VM memory limit must be positive and at most " + MAX_MEMORY_BYTES + " bytes");
     }
     Objects.requireNonNull(globals, "globals");
     Objects.requireNonNull(hostCallbacks, "hostCallbacks");
@@ -218,8 +211,7 @@ public record InstanceConfig(
     /**
      * Sets the hard heap limit.
      *
-     * @param maxMemoryBytes the limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
-     *     #MAX_MEMORY_BYTES}
+     * @param maxMemoryBytes the limit in bytes, positive and at most {@link #MAX_MEMORY_BYTES}
      * @return this builder
      */
     public Builder maxMemoryBytes(long maxMemoryBytes) {

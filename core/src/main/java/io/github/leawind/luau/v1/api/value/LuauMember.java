@@ -10,6 +10,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
  * the script may call them, and no function ever crosses back to the host.
  *
  * <p>A host table accepts exactly these two kinds of member; any other implementation is rejected
- * when it is added to a table.
+ * when it is added to a table. The runtime enforces that closed set, because a sealed interface
+ * cannot name subtypes from another package in the unnamed module.
  */
 public interface LuauMember {}

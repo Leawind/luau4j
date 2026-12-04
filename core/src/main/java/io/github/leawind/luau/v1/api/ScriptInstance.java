@@ -21,7 +21,9 @@ import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
+import io.github.leawind.luau.v1.api.value.LuauHandle;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauTableRef;
@@ -730,6 +732,55 @@ public final class ScriptInstance implements AutoCloseable {
     return (LuauTable) NativeValueCodec.fromNativeValue(result, handleRegistry);
   }
 
+  /**
+   * Copies the bytes a buffer handle names, the upstream {@code lua_tobuffer}.
+   *
+   * <p>Internal to {@link LuauBufferRef#bytes()}.
+   *
+   * @param buffer the buffer handle
+   * @return a copy of the buffer's bytes
+   * @throws IllegalStateException if the handle is unusable or the VM cannot serve the read
+   */
+  public byte[] bufferBytes(LuauBufferRef buffer) {
+    checkOwnerThread();
+    requireHandle(buffer);
+    return NativeBindings.bufferBytes(nativeHandle, HandleRegistry.referenceOf(buffer));
+  }
+
+  /**
+   * Writes bytes into a buffer handle in place.
+   *
+   * <p>Internal to {@link LuauBufferRef#write(int, byte[])}.
+   *
+   * @param buffer the buffer handle
+   * @param offset the byte offset to write at
+   * @param source the bytes to write
+   * @throws IllegalArgumentException if the write would pass the end of the buffer
+   * @throws IllegalStateException if the handle is unusable or the VM cannot serve the write
+   */
+  public void bufferWrite(LuauBufferRef buffer, int offset, byte[] source) {
+    checkOwnerThread();
+    Objects.requireNonNull(source, "source");
+    requireHandle(buffer);
+    NativeBindings.bufferWrite(nativeHandle, HandleRegistry.referenceOf(buffer), offset, source);
+  }
+
+  /** Checks that a handle belongs to this instance and that its VM can serve the call. */
+  private void requireHandle(LuauHandle handle) {
+    Objects.requireNonNull(handle, "handle");
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (!handle.isValid()) {
+      throw new IllegalStateException("The Luau handle is closed or was invalidated by a reset");
+    }
+    if (handle.instance() != this) {
+      throw new IllegalStateException(
+          "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+    handleRegistry.drain();
+  }
+
   private void requireTableHandle(LuauTableRef table) {
     Objects.requireNonNull(table, "table");
     if (nativeHandle == 0) {
@@ -743,6 +794,63 @@ public final class ScriptInstance implements AutoCloseable {
           "A Luau handle belongs to the script instance that created it and cannot reach another");
     }
     handleRegistry.drain();
+  }
+
+  /**
+   * Reads one global with the upstream {@code lua_getglobal}.
+   *
+   * <p>The name is looked up in the environment of the thread the root chunk runs on, so the host
+   * reads what that script writes and what the configuration exposed. A thread the sandbox gave its
+   * own environment is a different scope, so a module reads the VM's globals through its own
+   * environment. A name the environment does not hold reads as {@link
+   * io.github.leawind.luau.v1.api.value.LuauNil}.
+   *
+   * @param name the global name, without NUL
+   * @return the value the name holds, {@link io.github.leawind.luau.v1.api.value.LuauNil} when it
+   *     holds none
+   * @throws IllegalStateException if the instance is closed, faulted, executing, debugger-paused or
+   *     suspended by a yield
+   * @throws IllegalArgumentException if the name contains NUL
+   * @throws NullPointerException if {@code name} is null
+   */
+  public synchronized LuauValue getGlobal(String name) {
+    checkOwnerThread();
+    checkUsable();
+    byte[] nameUtf8 = globalNameUtf8(name);
+    NativeValue result = NativeBindings.getGlobal(nativeHandle, nameUtf8);
+    return NativeValueCodec.fromNativeValue(result, handleRegistry);
+  }
+
+  /**
+   * Writes one global with the upstream {@code lua_setglobal}.
+   *
+   * <p>The value replaces whatever the name held in the environment of the thread the root chunk
+   * runs on, and the next invocation of that chunk reads it. Any value crosses: data, a table with
+   * a metatable, a handle of this instance, or a host function. The name {@code require} is a name
+   * like any other here, so a host that wants its own module loader can replace the installed one.
+   *
+   * @param name the global name, without NUL
+   * @param value the value to store
+   * @throws IllegalStateException if the instance is closed, faulted, executing, debugger-paused or
+   *     suspended by a yield, or the value cannot cross the boundary
+   * @throws IllegalArgumentException if the name contains NUL
+   * @throws NullPointerException if an argument is null
+   */
+  public synchronized void setGlobal(String name, LuauMember value) {
+    checkOwnerThread();
+    checkUsable();
+    Objects.requireNonNull(value, "value");
+    byte[] nameUtf8 = globalNameUtf8(name);
+    NativeValue nativeValue = NativeValueCodec.toNativeValues(List.of(value), handleRegistry)[0];
+    NativeBindings.setGlobal(nativeHandle, nameUtf8, nativeValue);
+  }
+
+  private static byte[] globalNameUtf8(String name) {
+    Objects.requireNonNull(name, "name");
+    if (name.indexOf('\0') >= 0) {
+      throw new IllegalArgumentException("A global name must not contain NUL");
+    }
+    return name.getBytes(StandardCharsets.UTF_8);
   }
 
   /**
@@ -957,6 +1065,45 @@ public final class ScriptInstance implements AutoCloseable {
     Objects.requireNonNull(moduleName, "moduleName");
     return NativeResultDecoder.decodeCoverage(
         NativeBindings.coverage(nativeHandle, moduleName.getBytes(StandardCharsets.UTF_8)));
+  }
+
+  /**
+   * Returns the line coverage of one function, one entry per function the walk reaches.
+   *
+   * <p>This is the upstream {@code lua_getcoverage} walk over the closure the handle names. A
+   * function the script created at run time, such as one a factory returned, has no module root of
+   * its own, so the handle is the way to read its coverage.
+   *
+   * <p>Coverage is recorded only when the program was compiled with a {@link
+   * io.github.leawind.luau.v1.api.compile.CompileOptions#coverageLevel()} greater than 0; with
+   * level 0 the VM emits no coverage instructions, so every hit count is 0.
+   *
+   * @param function the closure to walk
+   * @return an immutable list of functions, the one the handle names first
+   * @throws IllegalStateException if the instance is closed, faulted, executing, the handle is not
+   *     usable, or the call runs on another thread
+   * @throws NullPointerException if {@code function} is null
+   */
+  public synchronized List<FunctionCoverage> coverage(LuauFunction function) {
+    checkOwnerThread();
+    Objects.requireNonNull(function, "function");
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (faulted) {
+      throw new IllegalStateException("Script instance is faulted");
+    }
+    if (!function.isValid()) {
+      throw new IllegalStateException("The Luau handle is closed or was invalidated by a reset");
+    }
+    if (function.instance() != this) {
+      throw new IllegalStateException(
+          "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+    checkNotRunning();
+    handleRegistry.drain();
+    return NativeResultDecoder.decodeCoverage(
+        NativeBindings.coverageReference(nativeHandle, HandleRegistry.referenceOf(function)));
   }
 
   /**

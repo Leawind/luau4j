@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.leawind.luau.v1.api.compile.CompileOptions;
 import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import java.util.List;
@@ -59,6 +60,47 @@ class CoverageTest {
       assertTrue(hitsAt(classify, 2) > 0, classify::toString);
       assertTrue(hitsAt(classify, 3) > 0, classify::toString);
       assertEquals(0, hitsAt(classify, 5), "the branch that never ran must report no hits");
+    }
+  }
+
+  @Test
+  void reportsCoverageOfAFunctionCreatedAtRunTime() {
+    var compilation =
+        LuauRuntime.compile(
+            MODULE,
+            """
+            local function make(step: number): (number) -> number
+                return function(value: number): number
+                    if value > 0 then
+                        return step
+                    end
+                    return 0
+                end
+            end
+
+            return make(2)
+            """,
+            COVERED);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, instance.execute());
+      var factory = assertInstanceOf(LuauFunction.class, completed.values().get(0));
+
+      // A closure the root returned has no module root of its own; the handle is the way to walk
+      // it.
+      var before = instance.coverage(factory);
+      assertEquals(1, before.size(), before::toString);
+      assertEquals(0, before.get(0).depth(), before.get(0)::toString);
+
+      assertInstanceOf(ExecutionResult.Completed.class, factory.call(List.of(new LuauNumber(1))));
+
+      var after = instance.coverage(factory);
+      assertEquals(1, after.size(), after::toString);
+      assertTrue(
+          java.util.Arrays.stream(after.get(0).lineHits()).anyMatch(hits -> hits > 0),
+          after.get(0)::toString);
     }
   }
 
@@ -136,7 +178,7 @@ class CoverageTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
       ScriptInstance closed = chunk.createInstance();
-      assertThrows(NullPointerException.class, () -> closed.coverage(null));
+      assertThrows(NullPointerException.class, () -> closed.coverage((String) null));
       closed.close();
       assertEquals(
           "Script instance is closed",

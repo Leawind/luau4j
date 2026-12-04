@@ -3,6 +3,7 @@ package io.github.leawind.luau.v1.api;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.v1.api.host.HostCallContext;
@@ -644,6 +645,28 @@ class RuntimeBoundariesTest {
     String output = new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     assertEquals(0, child.exitValue(), output);
     assertTrue(output.contains("RESULT=LimitExceeded"), output);
+  }
+
+  @Test
+  void rejectsAHostTreeBeyondTheNodeBudgetBeforeTheVmExists() {
+    List<io.github.leawind.luau.v1.api.value.LuauMember> members = new java.util.ArrayList<>();
+    for (int index = 0; index < 10_001; index++) {
+      members.add((HostFunction) (context, arguments) -> List.of());
+    }
+    LuauTable hostTree = LuauTable.sequence(members);
+
+    var compilation = LuauRuntime.compile("main", "return 1");
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
+      InstanceConfig config =
+          InstanceConfig.builder()
+              .maxMemoryBytes(16L * 1024 * 1024)
+              .global("host", hostTree)
+              .build();
+      var rejected =
+          assertThrows(IllegalArgumentException.class, () -> chunk.createInstance(config));
+      assertTrue(rejected.getMessage().contains("node"), rejected::getMessage);
+    }
   }
 
   private static String childClasspath() {

@@ -86,6 +86,16 @@ public final class HandleRegistry {
   }
 
   /**
+   * Wraps a buffer reference as a host-visible handle.
+   *
+   * @param referenceId the native reference slot
+   * @return the handle
+   */
+  public LuauBufferRef newBuffer(long referenceId) {
+    return new LuauBufferRef(this, referenceId);
+  }
+
+  /**
    * Returns whether the VM this registry belongs to is still the current one.
    *
    * @return {@code true} until the owning instance is reset or closed
@@ -155,6 +165,9 @@ public final class HandleRegistry {
   public static long referenceOf(LuauHandle handle) {
     if (handle instanceof LuauFunction function) {
       return function.referenceSlot();
+    }
+    if (handle instanceof LuauBufferRef buffer) {
+      return buffer.referenceSlot();
     }
     return ((LuauTableRef) handle).referenceSlot();
   }

@@ -60,23 +60,23 @@ public final class NativeResultDecoder {
       case 1 -> new ExecutionResult.RuntimeFailed(message, errorValue, metrics);
       case 2 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.RUNTIME, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.RUNTIME, message, errorValue, metrics);
       case 3 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.INTERRUPT_CHECKS, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.INTERRUPT_CHECKS, message, errorValue, metrics);
       case 4 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.MEMORY, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.MEMORY, message, errorValue, metrics);
       case 5 -> new ExecutionResult.RuntimeFailed(message, errorValue, metrics);
       case 6 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, message, errorValue, metrics);
       case 7 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.HOST_CALLS, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.HOST_CALLS, message, errorValue, metrics);
       case 8 ->
           new ExecutionResult.LimitExceeded(
-              ExecutionResult.LimitExceeded.Kind.HOST_OUTPUT, message, metrics);
+              ExecutionResult.LimitExceeded.Kind.HOST_OUTPUT, message, errorValue, metrics);
       case 9 -> new ExecutionResult.Paused(decodePauseInfo(result.pauseInfo()), metrics);
       case 10 -> new ExecutionResult.Terminated(message, metrics);
       case 11 ->
@@ -89,8 +89,8 @@ public final class NativeResultDecoder {
   /**
    * Decodes the error value of a callback, which carries no VM.
    *
-   * <p>An error value is plain data, so the decode needs no reference registry and never produces a
-   * handle.
+   * <p>A callback reports a snapshot rather than a value the host may keep, so a reference value
+   * arrives as its Luau type name and the decode needs no reference registry.
    *
    * @param nativeError the encoded error value, or null when the failure carried none
    * @return the error value, or empty when there is none
@@ -124,6 +124,7 @@ public final class NativeResultDecoder {
           case 0 -> PauseInfo.Reason.BREAKPOINT;
           case 1 -> PauseInfo.Reason.REQUESTED;
           case 2 -> PauseInfo.Reason.STEP;
+          case 3 -> PauseInfo.Reason.HOST_INTERRUPT;
           default -> throw new LinkageError("Unknown native pause reason: " + nativePause.reason());
         };
     SourceLocation location =

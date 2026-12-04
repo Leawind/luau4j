@@ -92,6 +92,9 @@ public final class DebugThread implements DebugValue {
   /**
    * Returns the number of call frames the coroutine held when it was observed.
    *
+   * <p>The value is a snapshot taken when the pause was observed, and {@link
+   * io.github.leawind.luau.v1.api.ScriptDebugger#stackDepth(DebugThread)} reports the live depth.
+   *
    * @return the frame count
    */
   public int stackDepth() {

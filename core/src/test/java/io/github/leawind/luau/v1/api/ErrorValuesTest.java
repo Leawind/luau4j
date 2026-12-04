@@ -7,10 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
+import io.github.leawind.luau.v1.api.value.LuauTableRef;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -75,7 +77,8 @@ class ErrorValuesTest {
   }
 
   @Test
-  void degradesAFunctionErrorToItsType() {
+  void aOneShotExecutionDegradesAFunctionErrorToItsType() {
+    // The VM of a one-shot execution is gone when the call returns, so it hands out no handle.
     var failure = executeFailing("error(function() end)");
 
     var opaque = assertInstanceOf(ErrorValue.Opaque.class, failure.errorValue().orElseThrow());
@@ -84,12 +87,64 @@ class ErrorValuesTest {
   }
 
   @Test
-  void degradesATableWithAMetatableToItsType() {
+  void aOneShotExecutionDegradesATableWithAMetatableToItsType() {
     var failure = executeFailing("error(setmetatable({}, {}))");
 
     var opaque = assertInstanceOf(ErrorValue.Opaque.class, failure.errorValue().orElseThrow());
     assertEquals("table", opaque.luauType());
     assertEquals("Luau error of type table", failure.message());
+  }
+
+  @Test
+  void aLiveInstanceKeepsATableWithAMetatableAsItsHandle() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            """
+            return { run = function()
+                error(setmetatable({ code = 9 }, { __tostring = function() return "structured" end }))
+            end }
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
+      var data = assertInstanceOf(ErrorValue.Data.class, failure.errorValue().orElseThrow());
+      var table = assertInstanceOf(LuauTableRef.class, data.value());
+      assertEquals(new LuauNumber(9), table.get(new LuauString("code")));
+      assertEquals("Luau error of type table", failure.message());
+    }
+  }
+
+  @Test
+  void aLiveInstanceKeepsAFunctionErrorAsItsHandle() {
+    var compilation =
+        LuauRuntime.compile(
+            "main",
+            """
+            return { run = function()
+                error(function() return 17 end)
+            end }
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
+      var data = assertInstanceOf(ErrorValue.Data.class, failure.errorValue().orElseThrow());
+      var function = assertInstanceOf(LuauFunction.class, data.value());
+      assertEquals(
+          List.of(new LuauNumber(17)),
+          assertInstanceOf(ExecutionResult.Completed.class, function.call(List.of())).values());
+      assertEquals("Luau error of type function", failure.message());
+    }
   }
 
   @Test

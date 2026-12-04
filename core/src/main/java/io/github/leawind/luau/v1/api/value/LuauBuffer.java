@@ -6,8 +6,10 @@ import java.util.Objects;
 /**
  * An immutable byte buffer.
  *
- * <p>The contents are copied in and out, so later changes to a caller's array never reach the
- * buffer, and changes to a returned array never reach the buffer either.
+ * <p>This is the data form of a buffer: the host supplies it as a value and the script receives a
+ * fresh buffer of its own, so a later change to the caller's array never reaches the script. A
+ * buffer the script already holds crosses back as a {@link LuauBufferRef}, which names the bytes
+ * instead of copying them.
  */
 public final class LuauBuffer implements LuauValue {
   private final byte[] value;

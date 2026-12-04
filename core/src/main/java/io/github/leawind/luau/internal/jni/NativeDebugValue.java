@@ -13,6 +13,8 @@ package io.github.leawind.luau.internal.jni;
  * @param thread the coroutine, or {@code null} for another kind
  * @param typeNameUtf8 the Luau type name of an opaque value, empty otherwise
  * @param descriptionUtf8 why an opaque value has no host representation, empty otherwise
+ * @param identity the identity {@code lua_topointer} reports for an opaque value, or 0 when the
+ *     value has none
  */
 public record NativeDebugValue(
     int kind,
@@ -20,7 +22,8 @@ public record NativeDebugValue(
     NativeDebugFunction function,
     NativeDebugThread thread,
     byte[] typeNameUtf8,
-    byte[] descriptionUtf8) {
+    byte[] descriptionUtf8,
+    long identity) {
   public NativeDebugValue {
     typeNameUtf8 = typeNameUtf8.clone();
     descriptionUtf8 = descriptionUtf8.clone();

@@ -53,6 +53,7 @@ constexpr int VALUE_VECTOR = 7;
 constexpr int VALUE_HOST_FUNCTION = 8;
 constexpr int VALUE_FUNCTION_REFERENCE = 9;
 constexpr int VALUE_TABLE_REFERENCE = 10;
+constexpr int VALUE_BUFFER_REFERENCE = 11;
 
 constexpr size_t VALUE_VECTOR_BYTES = 3 * sizeof(LUA_VECTOR_TYPE);
 
@@ -102,9 +103,14 @@ struct DebugStackFrame
     int line = 0;
 };
 
+constexpr int PAUSE_REASON_BREAKPOINT = 0;
+constexpr int PAUSE_REASON_REQUESTED = 1;
+constexpr int PAUSE_REASON_STEP = 2;
+constexpr int PAUSE_REASON_HOST_INTERRUPT = 3;
+
 struct PauseSnapshot
 {
-    int reason = 0;
+    int reason = PAUSE_REASON_BREAKPOINT;
     std::string moduleName;
     int line = 0;
     size_t stackDepth = 0;
@@ -183,7 +189,9 @@ struct ExecutionContext
     std::chrono::steady_clock::time_point deadline;
     int exceededLimit = EXECUTION_COMPLETED;
     int lastStatus = EXECUTION_COMPLETED;
-    bool hostInterrupt = false;
+    // A host interrupt whose safepoint could not be broken at. Luau refuses lua_break across a
+    // C-call boundary, so the break is deferred to the next safepoint instead of becoming an error.
+    bool hostInterruptPending = false;
 };
 
 bool pauseForDebugger(lua_State* state, int reason);
@@ -726,20 +734,27 @@ struct NativeScriptInstance
 
 void executionInterrupt(lua_State* state, int gcState)
 {
-    if (hostInterrupt(state, gcState))
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+        return;
+    ExecutionContext& context = instance->context;
+    // Upstream calls this hook at every safepoint, including the collector's. Counting at the entry
+    // is therefore the one observable quantity: how many times the VM reached a safepoint.
+    ++context.interruptChecks;
+
+    const bool interrupted = context.hostInterruptPending || hostInterrupt(state, gcState);
+    if (interrupted)
     {
-        lua_break(state);
+        // A host interrupt ends the resume at a break, which upstream reports as LUA_BREAK. A break
+        // is only legal outside a C-call boundary and only a script safepoint can name a source
+        // position, so a safepoint that cannot break keeps the request for the next one.
+        const bool canBreak = gcState < 0 && lua_isyieldable(state);
+        context.hostInterruptPending = !canBreak || !pauseForDebugger(state, PAUSE_REASON_HOST_INTERRUPT);
         return;
     }
 
     if (gcState >= 0)
         return;
-
-    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    if (instance == nullptr)
-        return;
-    ExecutionContext& context = instance->context;
-    ++context.interruptChecks;
 
     // Once a hard limit is reached, keep the interrupt installed. A Lua error can be caught by
     // pcall/xpcall and execution would continue without any further safepoint checks; LUA_BREAK
@@ -758,7 +773,7 @@ void executionInterrupt(lua_State* state, int gcState)
         context.exceededLimit = EXECUTION_TERMINATED;
     else if (context.pauseRequested.exchange(false))
     {
-        if (lua_isyieldable(state) && pauseForDebugger(state, 1))
+        if (lua_isyieldable(state) && pauseForDebugger(state, PAUSE_REASON_REQUESTED))
             return;
         context.pauseRequested.store(true);
         return;
@@ -844,6 +859,7 @@ struct JniSymbols
 {
     jclass nativeValue = nullptr;
     jmethodID nativeValueConstructor = nullptr;
+    jmethodID nativeValueFullConstructor = nullptr;
     jmethodID nativeValueKind = nullptr;
     jmethodID nativeValueReference = nullptr;
     jmethodID nativeValueIdentity = nullptr;
@@ -1046,6 +1062,14 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
             "[Lio/github/leawind/luau/internal/jni/NativeValue;)V",
             &symbols.nativeValueConstructor,
+        },
+        {
+            "<init>",
+            "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau/v1/api/host/HostFunction;)V",
+            &symbols.nativeValueFullConstructor,
         },
         {"kind", "()I", &symbols.nativeValueKind},
         {"reference", "()J", &symbols.nativeValueReference},
@@ -1348,7 +1372,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "<init>",
             "(ILio/github/leawind/luau/internal/jni/NativeValue;"
             "Lio/github/leawind/luau/internal/jni/NativeDebugFunction;"
-            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[B)V",
+            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[BJ)V",
             &symbols.debugValueConstructor,
         },
         {"kind", "()I", &symbols.debugValueKind},
@@ -1798,14 +1822,22 @@ bool pauseForDebugger(lua_State* state, int reason)
     instance->pauseSnapshot = std::move(snapshot);
     appendDebugStackFrames(*instance, state);
     PauseSnapshot& captured = *instance->pauseSnapshot;
-    if (captured.line == 0)
+    if (captured.line == 0 && reason != PAUSE_REASON_HOST_INTERRUPT)
     {
         // Luau refused no pause: it could not name the location. Keep the request pending instead of
         // dropping it silently, which is what upstream's unconditional lua_break would do.
         instance->pauseSnapshot.reset();
-        if (reason == 1)
+        if (reason == PAUSE_REASON_REQUESTED)
             instance->context.pauseRequested.store(true);
         return false;
+    }
+    if (captured.line == 0)
+    {
+        // A host interrupt suspends the resume wherever the safepoint sits, even when no Luau frame
+        // carries a line. The break itself is the location, which is what the native frame line -1
+        // reports.
+        captured.moduleName = instance->rootModuleName;
+        captured.line = -1;
     }
 
     instance->paused = true;
@@ -1825,7 +1857,7 @@ void debuggerBreak(lua_State* state, lua_Debug* debug)
     if (instance->skipBreakpointOnce)
         instance->skipBreakpointOnce = false;
     else
-        pauseForDebugger(state, 0);
+        pauseForDebugger(state, PAUSE_REASON_BREAKPOINT);
     hostDebugBreak(state, debug == nullptr ? -1 : debug->currentline);
 }
 
@@ -1838,7 +1870,7 @@ void debuggerStep(lua_State* state, lua_Debug* debug)
     {
         // A thread the host put into single-step mode pauses on every instruction it runs.
         if (instance->debugState.singleStepThreads.find(state) != instance->debugState.singleStepThreads.end())
-            pauseForDebugger(state, 2);
+            pauseForDebugger(state, PAUSE_REASON_STEP);
     }
     else
     {
@@ -1868,7 +1900,7 @@ void stepDebugger(lua_State* state, NativeScriptInstance& instance)
     }
 
     if (shouldPause)
-        pauseForDebugger(state, 2);
+        pauseForDebugger(state, PAUSE_REASON_STEP);
 }
 
 void debuggerInterrupt(lua_State* state, lua_Debug* debug)
@@ -2032,7 +2064,8 @@ jobject newNativeValue(
     jobjectArray elements = nullptr,
     jobjectArray keys = nullptr,
     jlong reference = 0,
-    jint identity = 0
+    jint identity = 0,
+    jobject metatable = nullptr
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -2047,21 +2080,40 @@ jobject newNativeValue(
             return nullptr;
     }
 
-    jobject result = env->NewObject(
-        symbols->nativeValue,
-        symbols->nativeValueConstructor,
-        static_cast<jint>(kind),
-        static_cast<jboolean>(booleanValue),
-        static_cast<jdouble>(numberValue),
-        static_cast<jfloat>(x),
-        static_cast<jfloat>(y),
-        static_cast<jfloat>(z),
-        reference,
-        identity,
-        byteValue,
-        elements,
-        keys
-    );
+    // Only a table carries a metatable, and only the debugger's data snapshot builds one, so the
+    // full constructor is the exception.
+    jobject result = metatable == nullptr ? env->NewObject(
+                                                symbols->nativeValue,
+                                                symbols->nativeValueConstructor,
+                                                static_cast<jint>(kind),
+                                                static_cast<jboolean>(booleanValue),
+                                                static_cast<jdouble>(numberValue),
+                                                static_cast<jfloat>(x),
+                                                static_cast<jfloat>(y),
+                                                static_cast<jfloat>(z),
+                                                reference,
+                                                identity,
+                                                byteValue,
+                                                elements,
+                                                keys
+                                            )
+                                          : env->NewObject(
+                                                symbols->nativeValue,
+                                                symbols->nativeValueFullConstructor,
+                                                static_cast<jint>(kind),
+                                                static_cast<jboolean>(booleanValue),
+                                                static_cast<jdouble>(numberValue),
+                                                static_cast<jfloat>(x),
+                                                static_cast<jfloat>(y),
+                                                static_cast<jfloat>(z),
+                                                reference,
+                                                identity,
+                                                byteValue,
+                                                elements,
+                                                keys,
+                                                metatable,
+                                                static_cast<jobject>(nullptr)
+                                            );
     if (byteValue != nullptr)
         env->DeleteLocalRef(byteValue);
     return result;
@@ -2087,12 +2139,14 @@ struct ValueCodecContext
     // A data copy keeps the entries of a table that carries a metatable; only the debugger and the
     // data view of a table handle ask for one.
     bool forceDataTables = false;
+    // A debug read copies a table's metatable as data next to the table, so a paused program's
+    // object graph stays inspectable.
+    bool debugSnapshot = false;
     // A host function that keeps the tables it receives declares it, so every table it is given
     // crosses as a reference instead of a copy.
     bool forceTableReferences = false;
-    // An error value is data, so it explains itself instead of naming a reference the host cannot use.
-    bool errorValue = false;
-    // One reference per table of this conversion, so a table that appears twice is one handle.
+    // One reference per table or buffer of this conversion, so a value that appears twice is one
+    // handle.
     std::unordered_map<const void*, int64_t> tableReferences;
     // The VM a push is filling, and the tables already pushed into it by identity.
     lua_State* pushOwner = nullptr;
@@ -2212,6 +2266,37 @@ jobject convertTableReference(JNIEnv* env, lua_State* state, int tableIndex, Val
     }
     context.tableReferences.emplace(pointer, reference);
     return newNativeReference(env, VALUE_TABLE_REFERENCE, reference);
+}
+
+/**
+ * Hands the buffer itself over as a handle.
+ *
+ * <p>A buffer is mutable and a script reads and writes it in place, so a copy would lose both its
+ * identity and every change the script makes. One conversion keeps one reference per buffer, so a
+ * buffer that appears twice arrives as two handles to the same value.
+ */
+jobject convertBufferReference(JNIEnv* env, lua_State* state, int bufferIndex, ValueCodecContext& context)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+    {
+        context.fail("Luau buffer references need a script instance");
+        return nullptr;
+    }
+
+    const void* pointer = lua_topointer(state, bufferIndex);
+    const auto existing = context.tableReferences.find(pointer);
+    if (existing != context.tableReferences.end())
+        return newNativeReference(env, VALUE_BUFFER_REFERENCE, existing->second);
+
+    const int64_t reference = instance->retainReference(state, bufferIndex);
+    if (reference == 0)
+    {
+        context.fail("Failed to retain a Luau buffer");
+        return nullptr;
+    }
+    context.tableReferences.emplace(pointer, reference);
+    return newNativeReference(env, VALUE_BUFFER_REFERENCE, reference);
 }
 
 jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth)
@@ -2340,7 +2425,23 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
         return nullptr;
     }
 
-    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elementArray, keyArray);
+    // The debugger's data snapshot keeps the table's metatable as a data copy of its own entries, so
+    // a paused program's object stays readable instead of turning into an opaque reference.
+    jobject metatable = nullptr;
+    if (context.debugSnapshot && lua_getmetatable(state, tableIndex))
+    {
+        metatable = convertValue(env, state, -1, context, depth + 1);
+        lua_pop(state, 1);
+        if (metatable == nullptr)
+        {
+            env->DeleteLocalRef(keyArray);
+            env->DeleteLocalRef(elementArray);
+            return nullptr;
+        }
+    }
+    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elementArray, keyArray, 0, 0, metatable);
+    if (metatable != nullptr)
+        env->DeleteLocalRef(metatable);
     env->DeleteLocalRef(keyArray);
     env->DeleteLocalRef(elementArray);
     return result;
@@ -2372,6 +2473,8 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     }
     case LUA_TBUFFER:
     {
+        if (context.allowReferences && !context.forceDataTables)
+            return convertBufferReference(env, state, index, context);
         size_t length = 0;
         const auto* value = static_cast<const char*>(lua_tobuffer(state, index, &length));
         if (!context.addBufferBytes(length))
@@ -2517,6 +2620,7 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     }
     case VALUE_FUNCTION_REFERENCE:
     case VALUE_TABLE_REFERENCE:
+    case VALUE_BUFFER_REFERENCE:
     {
         const jlong reference = env->CallLongMethod(value, symbols->nativeValueReference);
         if (env->ExceptionCheck())
@@ -3158,13 +3262,15 @@ jobject newNativeErrorValue(JNIEnv* env, jobject value, jbyteArray typeName)
  * as it was, and no script code runs here: the error object is never converted to text through
  * __tostring.
  */
-jobject decodeErrorValue(JNIEnv* env, lua_State* thread)
+jobject decodeErrorValue(JNIEnv* env, lua_State* thread, bool allowReferences)
 {
     ValueCodecContext context;
-    // An error value is data: a function, a thread, a userdata or a table that carries a metatable
-    // has no place in it, so the host receives the Luau type name instead of a value it cannot use.
-    context.allowReferences = false;
-    context.errorValue = true;
+    // An error value crosses the boundary the way any other value does: a table that carries a
+    // metatable and a closure arrive as the handle the VM holds, so the host receives the very
+    // value the script raised. A one-shot execution hands out no handle that could outlive it, and a
+    // debug hook reports a snapshot rather than a value the host may keep, so both take the type
+    // name instead.
+    context.allowReferences = allowReferences;
     jobject value = convertValue(env, thread, -1, context, 0);
     if (value != nullptr)
     {
@@ -3247,13 +3353,16 @@ void prepareExecution(
     context.maxHostCalls = maxHostCalls;
     context.hostOutputBytes = 0;
     context.maxHostOutputBytes = maxHostOutputBytes;
+    // The peak belongs to the invocation, not to the VM's lifetime: an invocation starts at the
+    // level the last one left, and its peak is the highest level it reached from there.
+    context.peakMemory = context.currentMemory;
     context.elapsedNanos = 0;
     context.maxRuntimeNanos = maxRuntimeNanos;
     context.exceededLimit = EXECUTION_COMPLETED;
     context.lastStatus = EXECUTION_COMPLETED;
     context.pauseRequested.store(false);
     context.terminateRequested.store(false);
-    context.hostInterrupt = false;
+    context.hostInterruptPending = false;
 }
 
 void startExecutionSegment(lua_State* thread, ExecutionContext& context)
@@ -3279,23 +3388,22 @@ void finishExecutionSegment(lua_State* thread, ExecutionContext& context)
         context.exceededLimit = EXECUTION_RUNTIME_LIMIT;
 }
 
-std::string executionFailureMessage(lua_State* thread, int status)
+/**
+ * The message for an invocation the runtime ended itself.
+ *
+ * <p>Only the outcomes the runtime produces by breaking the resume have no error object: a spent
+ * runtime or safepoint budget and a debugger termination. Every other failure carries the value
+ * Luau raised, and its text is read from that value instead.
+ */
+std::string executionFailureMessage(int status)
 {
     if (status == EXECUTION_RUNTIME_LIMIT)
         return "Luau execution exceeded its maximum runtime";
     if (status == EXECUTION_INTERRUPT_LIMIT)
         return "Luau execution exceeded its interrupt-check budget";
-    if (status == EXECUTION_MEMORY_LIMIT)
-        return "Luau execution exceeded its VM memory limit";
-    if (status == EXECUTION_VALUE_LIMIT)
-        return "Luau execution exceeded its value-codec budget";
-    if (status == EXECUTION_HOST_CALL_LIMIT)
-        return "Luau execution exceeded its host-call budget";
-    if (status == EXECUTION_HOST_OUTPUT_LIMIT)
-        return "Luau execution exceeded its host-output budget";
     if (status == EXECUTION_TERMINATED)
         return "Luau execution was terminated by a debugger request";
-    return luaError(thread);
+    return "Luau execution failed";
 }
 
 /** Whether the invocation is currently suspended by a script yield across the host boundary. */
@@ -3321,21 +3429,16 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
 {
     ExecutionContext& context = instance.context;
     lua_State* thread = instance.thread;
-    if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED && context.hostInterrupt)
-    {
-        context.lastStatus = EXECUTION_RUNTIME_FAILED;
-        jobject result = newNativeExecutionResult(
-            env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau execution was interrupted by the host callbacks", context.elapsedNanos, context
-        );
-        settleFailedExecution(instance);
-        return result;
-    }
-
     if (executionStatus == LUA_BREAK && context.exceededLimit == EXECUTION_COMPLETED)
     {
+        // LUA_BREAK is one upstream outcome: the resume stopped at a break. Why it stopped is the
+        // pause snapshot's reason, which a breakpoint, a step, a requested pause and a host callback
+        // interrupt all record, so the host learns the distinction from the pause it resumes.
         context.lastStatus = EXECUTION_PAUSED;
         if (!instance.pauseSnapshot.has_value())
         {
+            // Every lua_break the interpreter obeys is preceded by a snapshot; a break without one
+            // means the native boundary is in a state it cannot describe, not a Luau outcome.
             context.lastStatus = EXECUTION_RUNTIME_FAILED;
             jobject result =
                 newNativeExecutionResult(env, EXECUTION_RUNTIME_FAILED, nullptr, "Luau paused without debugger state", context.elapsedNanos, context);
@@ -3381,20 +3484,19 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
     }
     if (executionStatus != LUA_OK || context.exceededLimit != EXECUTION_COMPLETED)
     {
-        int status = EXECUTION_RUNTIME_FAILED;
-        if (context.exceededLimit != EXECUTION_COMPLETED)
-            status = context.exceededLimit;
-        else if (executionStatus == LUA_ERRMEM)
-            status = EXECUTION_MEMORY_LIMIT;
+        const int status = context.exceededLimit != EXECUTION_COMPLETED ? context.exceededLimit : EXECUTION_RUNTIME_FAILED;
         context.lastStatus = status;
-        // Luau leaves the value it raised at the top of the thread stack, except when a yield ended
-        // the resume and when a reached limit is reported as the limit instead of as that value.
-        jobject errorValue = status == EXECUTION_RUNTIME_FAILED && executionStatus != LUA_YIELD ? decodeErrorValue(env, thread) : nullptr;
+        // Luau leaves the value it raised at the top of the thread stack for every error status; a
+        // yield, a break and a resume that settled normally leave no error object there. A reached
+        // limit travels as an ordinary Luau error when the runtime raised it with luaL_error (the
+        // host-call, output and value-codec budgets) and as a break when it had to stop the resume
+        // itself (the runtime and safepoint budgets, a debugger termination).
+        const bool raisedValue = executionStatus != LUA_OK && executionStatus != LUA_YIELD && executionStatus != LUA_BREAK;
+        jobject errorValue = raisedValue ? decodeErrorValue(env, thread, instance.allowReferences) : nullptr;
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
-        jobject result = newNativeExecutionResult(
-            env, status, nullptr, executionFailureMessage(thread, status), context.elapsedNanos, context, nullptr, errorValue
-        );
+        const std::string message = raisedValue ? luaError(thread) : executionFailureMessage(status);
+        jobject result = newNativeExecutionResult(env, status, nullptr, message, context.elapsedNanos, context, nullptr, errorValue);
         if (errorValue != nullptr)
             env->DeleteLocalRef(errorValue);
         settleFailedExecution(instance);
@@ -3518,8 +3620,12 @@ jobject executeChunk(
     const int loadStatus = luau_load(thread, chunk.c_str(), bytecode.data(), bytecode.size(), 0);
     if (loadStatus != LUA_OK)
     {
-        context.lastStatus = loadStatus == LUA_ERRMEM ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
-        jobject errorValue = context.lastStatus == EXECUTION_RUNTIME_FAILED ? decodeErrorValue(env, thread) : nullptr;
+        // A bare LUA_ERRMEM is an upstream error status even though its value is the fixed
+        // "not enough memory" string; the VM memory limit is only the outcome when this runtime's
+        // own allocator refused the block.
+        const bool limited = context.exceededLimit == EXECUTION_MEMORY_LIMIT;
+        context.lastStatus = limited ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
+        jobject errorValue = decodeErrorValue(env, thread, instance.allowReferences);
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         jobject result =
@@ -4051,13 +4157,10 @@ bool hostInterrupt(lua_State* state, int gcState)
         env->CallStaticBooleanMethod(symbols->dispatcher, symbols->interrupt, instance->hostCallbacks, static_cast<jint>(gcState));
     if (env->ExceptionCheck())
     {
-        // A hook that failed cannot decline to stop the script, so the failure reads as a break.
+        // A hook that failed cannot decline to stop the script, so the failure reads as an interrupt.
         env->ExceptionClear();
-        instance->context.hostInterrupt = true;
         return true;
     }
-    if (interrupted == JNI_TRUE)
-        instance->context.hostInterrupt = true;
     return interrupted == JNI_TRUE;
 }
 
@@ -4142,7 +4245,7 @@ void hostDebugProtectedError(lua_State* state)
     // the only place a pcall-swallowed error stays observable.
     jobject error = nullptr;
     if (lua_gettop(state) > 0)
-        error = decodeErrorValue(env, state);
+        error = decodeErrorValue(env, state, false);
     if (error == nullptr && env->ExceptionCheck())
         env->ExceptionClear();
     const jlong threadId = instance->debugState.threadId(state);
@@ -4677,7 +4780,8 @@ jobject newNativeDebugValue(
     jobject function,
     jobject thread,
     std::string_view typeName,
-    std::string_view description
+    std::string_view description,
+    jlong identity
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -4694,7 +4798,15 @@ jobject newNativeDebugValue(
         return nullptr;
     }
     jobject result = env->NewObject(
-        symbols->debugValue, symbols->debugValueConstructor, static_cast<jint>(kind), data, function, thread, typeNameBytes, descriptionBytes
+        symbols->debugValue,
+        symbols->debugValueConstructor,
+        static_cast<jint>(kind),
+        data,
+        function,
+        thread,
+        typeNameBytes,
+        descriptionBytes,
+        identity
     );
     env->DeleteLocalRef(typeNameBytes);
     env->DeleteLocalRef(descriptionBytes);
@@ -4776,7 +4888,7 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         lua_pop(state, 1);
         if (function == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_FUNCTION, nullptr, function, nullptr, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_FUNCTION, nullptr, function, nullptr, {}, {}, 0);
         env->DeleteLocalRef(function);
         return result;
     }
@@ -4788,14 +4900,34 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         );
         if (record == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_THREAD, nullptr, nullptr, record, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_THREAD, nullptr, nullptr, record, {}, {}, 0);
         env->DeleteLocalRef(record);
         return result;
     }
+    const jlong identity = static_cast<jlong>(reinterpret_cast<intptr_t>(lua_topointer(state, absolute)));
     if (type == LUA_TTABLE && lua_getmetatable(state, absolute))
     {
         lua_pop(state, 1);
-        return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table with a metatable");
+        // A table with a metatable keeps its own entries and its metatable as data copies, so the
+        // object a paused program holds stays readable instead of turning into a type name.
+        const bool previousForce = context.forceDataTables;
+        const bool previousSnapshot = context.debugSnapshot;
+        context.forceDataTables = true;
+        context.debugSnapshot = true;
+        jobject data = convertValue(env, state, absolute, context, depth);
+        context.forceDataTables = previousForce;
+        context.debugSnapshot = previousSnapshot;
+        if (data == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            context.error.clear();
+            context.limitExceeded = false;
+            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table with a metatable", identity);
+        }
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {}, 0);
+        env->DeleteLocalRef(data);
+        return result;
     }
     if (type == LUA_TTABLE || type == LUA_TNIL || type == LUA_TBOOLEAN || type == LUA_TNUMBER || type == LUA_TSTRING || type == LUA_TBUFFER ||
         type == LUA_TVECTOR)
@@ -4805,16 +4937,16 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         {
             context.error.clear();
             context.limitExceeded = false;
-            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table is not representable as data");
+            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table is not representable as data", identity);
         }
         if (data == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {}, 0);
         env->DeleteLocalRef(data);
         return result;
     }
     return newNativeDebugValue(
-        env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, lua_typename(state, type), "value kind has no host representation"
+        env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, lua_typename(state, type), "value kind has no host representation", identity
     );
 }
 
@@ -5611,10 +5743,16 @@ extern "C"
             return nullptr;
         if (!instance->valid())
         {
-            instance->context.exceededLimit = EXECUTION_MEMORY_LIMIT;
-            return newNativeExecutionResult(
-                env, EXECUTION_MEMORY_LIMIT, nullptr, "Failed to create a Luau VM for the compiled program", 0, instance->context
-            );
+            if (instance->context.exceededLimit != EXECUTION_MEMORY_LIMIT)
+            {
+                throwNativeException(
+                    env, instance->creationError.empty() ? "Failed to create a Luau VM for the compiled program" : instance->creationError
+                );
+                return nullptr;
+            }
+            // lua_newstate returns no state and no error object when the allocator refuses; the
+            // upstream failure is the fixed "not enough memory" text.
+            return newNativeExecutionResult(env, EXECUTION_MEMORY_LIMIT, nullptr, "not enough memory", 0, instance->context);
         }
         // This VM is closed the moment the call returns, so a handle it produced could never be used.
         instance->allowReferences = false;
@@ -6314,6 +6452,186 @@ extern "C"
         }
         return result;
     }
+    /** Pushes a buffer handle and reports its bytes, the upstream lua_tobuffer. */
+    jbyteArray bufferBytesImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a buffer handle in its current state");
+            return nullptr;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        size_t length = 0;
+        const auto* bytes = static_cast<const char*>(lua_tobuffer(state, -1, &length));
+        jbyteArray result = bytes == nullptr ? nullptr : newByteArray(env, std::string_view(bytes, length));
+        lua_pop(state, 1);
+        if (result == nullptr)
+        {
+            throwNativeException(env, "A buffer handle must name a Luau buffer");
+            return nullptr;
+        }
+        return result;
+    }
+
+    /** Writes bytes into a buffer handle in place, through the pointer lua_tobuffer returns. */
+    void bufferWriteImpl(JNIEnv* env, jlong handle, jlong referenceId, jint offset, jbyteArray source)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot write a buffer handle in its current state");
+            return;
+        }
+        if (source == nullptr)
+        {
+            throwNativeException(env, "Native buffer bytes must not be null");
+            return;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return;
+        }
+        size_t length = 0;
+        auto* bytes = static_cast<char*>(lua_tobuffer(state, -1, &length));
+        if (bytes == nullptr)
+        {
+            lua_pop(state, 1);
+            throwNativeException(env, "A buffer handle must name a Luau buffer");
+            return;
+        }
+        const std::string payload = getUtf8Bytes(env, source);
+        if (env->ExceptionCheck())
+        {
+            lua_pop(state, 1);
+            return;
+        }
+        if (offset < 0 || static_cast<size_t>(offset) > length || payload.size() > length - static_cast<size_t>(offset))
+        {
+            lua_pop(state, 1);
+            throwNativeException(env, "A buffer write must stay inside the buffer");
+            return;
+        }
+        if (!payload.empty())
+            std::memcpy(bytes + offset, payload.data(), payload.size());
+        lua_pop(state, 1);
+    }
+
+    /**
+     * The thread state a global read or write runs on.
+     *
+     * <p>The instance thread carries the environment the root chunk runs in, so a name the script
+     * wrote and a name the host writes are the same slot. A suspended invocation keeps its frames on
+     * that thread, so only an idle instance can serve the call.
+     */
+    lua_State* globalState(NativeScriptInstance* instance, JNIEnv* env)
+    {
+        if (instance->thread == nullptr || instance->activeOperation != ActiveOperation::None || instance->paused ||
+            lua_status(instance->thread) == LUA_YIELD)
+        {
+            throwNativeException(env, "A Luau global can be read or written only while the instance is idle");
+            return nullptr;
+        }
+        return instance->thread;
+    }
+
+    /** Reads one global with the upstream lua_getglobal. */
+    jobject getGlobalImpl(JNIEnv* env, jlong handle, jbyteArray nameUtf8)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a global in its current state");
+            return nullptr;
+        }
+        if (nameUtf8 == nullptr)
+        {
+            throwNativeException(env, "Native global name must not be null");
+            return nullptr;
+        }
+        const std::string name = getUtf8Bytes(env, nameUtf8);
+        if (env->ExceptionCheck())
+            return nullptr;
+        if (name.find('\0') != std::string::npos)
+        {
+            throwNativeException(env, "Native global name must not contain NUL");
+            return nullptr;
+        }
+        lua_State* state = globalState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+
+        lua_getglobal(state, name.c_str());
+        ValueCodecContext context;
+        context.allowReferences = instance->allowReferences;
+        jobject value = convertValue(env, state, -1, context, 0);
+        lua_pop(state, 1);
+        if (value == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            throwNativeException(env, context.error.empty() ? "Failed to encode a Luau global" : context.error);
+            return nullptr;
+        }
+        return value;
+    }
+
+    /** Writes one global with the upstream lua_setglobal. */
+    void setGlobalImpl(JNIEnv* env, jlong handle, jbyteArray nameUtf8, jobject value)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot write a global in its current state");
+            return;
+        }
+        if (nameUtf8 == nullptr || value == nullptr)
+        {
+            throwNativeException(env, "A native global name and value must not be null");
+            return;
+        }
+        const std::string name = getUtf8Bytes(env, nameUtf8);
+        if (env->ExceptionCheck())
+            return;
+        if (name.find('\0') != std::string::npos)
+        {
+            throwNativeException(env, "Native global name must not contain NUL");
+            return;
+        }
+        lua_State* state = globalState(instance, env);
+        if (state == nullptr)
+            return;
+
+        ValueCodecContext context;
+        if (!pushNativeValue(env, state, value, context, 0))
+        {
+            if (env->ExceptionCheck())
+                return;
+            throwNativeException(env, context.error.empty() ? "Failed to push a Luau global" : context.error);
+            return;
+        }
+        lua_setglobal(state, name.c_str());
+    }
+
     } // namespace leawind::luau
 
     /**
@@ -6554,6 +6872,8 @@ extern "C"
         return result;
     }
 
+    jobjectArray collectCoverageOfTop(JNIEnv* env, lua_State* thread, int top);
+
     jobjectArray coverageImpl(JNIEnv* env, jlong handle, jbyteArray moduleNameUtf8)
     {
         using namespace leawind::luau;
@@ -6585,6 +6905,20 @@ extern "C"
             throwNativeException(env, "Retained module root is not a Luau function");
             return nullptr;
         }
+        jobjectArray result = collectCoverageOfTop(env, thread, top);
+        lua_settop(thread, top);
+        return result;
+    }
+
+    /**
+     * Walks the coverage of the function at the top of the stack with lua_getcoverage, which is the
+     * upstream call: it takes the function index the host holds a value for and reports every proto
+     * reachable from it.
+     */
+    jobjectArray collectCoverageOfTop(JNIEnv* env, lua_State* thread, int top)
+    {
+        using namespace leawind::luau;
+
         CoverageWalk walk;
         try
         {
@@ -6602,13 +6936,42 @@ extern "C"
             throwNativeException(env, "Unknown native Luau failure");
             return nullptr;
         }
-        lua_settop(thread, top);
         if (walk.stopped)
         {
+            lua_settop(thread, top);
             throwNativeException(env, "Failed to collect Luau coverage");
             return nullptr;
         }
         return newCoverageArray(env, walk);
+    }
+
+    /** Walks the coverage of one closure handle the host holds. */
+    jobjectArray coverageReferenceImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted || instance->thread == nullptr)
+        {
+            throwNativeException(env, "Script instance cannot report coverage in its current state");
+            return nullptr;
+        }
+        lua_State* thread = instance->thread;
+        const int top = lua_gettop(thread);
+        if (!instance->pushReference(thread, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        if (!lua_isfunction(thread, -1))
+        {
+            lua_settop(thread, top);
+            throwNativeException(env, "A coverage handle must name a Luau function");
+            return nullptr;
+        }
+        jobjectArray result = collectCoverageOfTop(env, thread, top);
+        lua_settop(thread, top);
+        return result;
     }
 
     jint debugAtBreakpointImpl(JNIEnv* env, jlong handle, jlong threadId)
@@ -7328,6 +7691,39 @@ extern "C"
         );
     }
 
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_getGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return getGlobalImpl(env, handle, nameUtf8);
+            }
+        );
+    }
+
+    JNIEXPORT void JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8, jobject value)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            setGlobalImpl(env, handle, nameUtf8, value);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+    }
+
 
     JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setBreakpoint(
         JNIEnv* env,
@@ -7822,6 +8218,58 @@ extern "C"
             [&]()
             {
                 return coverageImpl(env, handle, moduleNameUtf8);
+            }
+        );
+    }
+
+    JNIEXPORT jbyteArray JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferBytes(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jbyteArray>(
+            env,
+            [&]()
+            {
+                return bufferBytesImpl(env, handle, referenceId);
+            }
+        );
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferWrite(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong referenceId,
+        jint offset,
+        jbyteArray source
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            bufferWriteImpl(env, handle, referenceId, offset, source);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+    }
+
+    JNIEXPORT jobjectArray JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_coverageReference(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobjectArray>(
+            env,
+            [&]()
+            {
+                return coverageReferenceImpl(env, handle, referenceId);
             }
         );
     }

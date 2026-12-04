@@ -1,5 +1,6 @@
 package io.github.leawind.luau.v1.api;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -14,6 +15,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
@@ -81,7 +83,16 @@ class InstanceGlobalsTest {
         ScriptInstance instance =
             chunk.createInstance(new InstanceConfig(MEMORY, Map.of("api", api)))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
-      assertEquals(api, completed(instance.invokeExport("whole", List.of())));
+      LuauTable whole =
+          assertInstanceOf(LuauTable.class, completed(instance.invokeExport("whole", List.of())));
+      assertEquals(new LuauString("hello"), whole.field("greeting").orElseThrow());
+      assertEquals(new LuauNumber(3), whole.field("count").orElseThrow());
+      assertEquals(
+          LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(2))),
+          whole.field("list").orElseThrow());
+      assertArrayEquals(
+          new byte[] {1, 2, 3},
+          assertInstanceOf(LuauBufferRef.class, whole.field("bytes").orElseThrow()).bytes());
       assertEquals(new LuauNumber(3), completed(instance.invokeExport("field", List.of())));
       assertEquals(new LuauNumber(7), completed(instance.invokeExport("nested", List.of())));
     }

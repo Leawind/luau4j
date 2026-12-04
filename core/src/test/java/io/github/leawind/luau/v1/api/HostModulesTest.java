@@ -1,5 +1,6 @@
 package io.github.leawind.luau.v1.api;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -16,6 +17,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
@@ -154,6 +156,15 @@ class HostModulesTest {
               LuauTable.sequence(List.of(new LuauNumber(1), new LuauString("two"))),
               LuauTable.of(Map.of("key", new LuauString("value"))));
       for (var value : safeValues) {
+        // A buffer travels back as the value the script holds, not as a copy of its bytes.
+        if (value instanceof LuauBuffer buffer) {
+          var echoed =
+              assertInstanceOf(
+                  LuauBufferRef.class,
+                  completed(first.invokeExport("roundTrip", List.of(value))).values().get(0));
+          assertArrayEquals(buffer.value(), echoed.bytes());
+          continue;
+        }
         assertEquals(
             List.of(value), completed(first.invokeExport("roundTrip", List.of(value))).values());
       }
