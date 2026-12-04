@@ -11,7 +11,8 @@ import java.util.Optional;
  *
  * <p>Execution either completes, yields, pauses in the debugger, fails inside Luau or at the host
  * boundary, stops because a hard limit was reached, or is terminated by the debugger. Every outcome
- * except completion, yielding and pausing faults the instance that ran it.
+ * leaves the instance that ran it usable: the globals, the module cache and the bound export table
+ * survive a failure, exactly as a Luau state stays usable after a failed call.
  */
 public sealed interface ExecutionResult
     permits ExecutionResult.Completed,
@@ -30,6 +31,9 @@ public sealed interface ExecutionResult
 
   /**
    * Successful execution and all values returned by the chunk.
+   *
+   * <p>An initialization adopts the table it returns as the export table and reports its other
+   * values here; every other invocation reports everything it returned.
    *
    * <p>The value list may not contain null.
    *
@@ -127,7 +131,8 @@ public sealed interface ExecutionResult
   /**
    * A paused invocation discarded explicitly by its debugger.
    *
-   * <p>The instance is faulted afterwards; only resetting or closing it remains possible.
+   * <p>The VM itself stays usable: the terminated thread is reset, globals and the bound export
+   * table survive, and the next invocation starts a fresh coroutine.
    *
    * @param message a human-readable explanation
    * @param metrics the resource usage accumulated before the termination

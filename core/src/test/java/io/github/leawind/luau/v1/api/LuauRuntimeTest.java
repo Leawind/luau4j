@@ -286,17 +286,32 @@ class LuauRuntimeTest {
   }
 
   @Test
-  void failedPersistentInstanceBecomesFaulted() {
-    var compilation = LuauRuntime.compile("faulted", "error('boom')");
+  void aFailedExecutionKeepsTheInstanceUsable() {
+    var compilation =
+        LuauRuntime.compile(
+            "failing-once",
+            """
+            --!nocheck
+            if failures == nil then
+                failures = 1
+                error('boom')
+            end
+            return failures
+            """);
     assertTrue(compilation.successful());
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
+      // The failure reset the thread but kept the VM: the global written before error() survives,
+      // so the chunk takes the other branch instead of failing again.
       assertEquals(
-          "Script instance is faulted",
-          assertThrows(IllegalStateException.class, instance::execute).getMessage());
+          List.of(new LuauNumber(1)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
+      assertEquals(
+          List.of(new LuauNumber(1)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.execute()).values());
       instance.reset();
       assertFalse(instance.isFaulted());
       assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
@@ -509,7 +524,9 @@ class LuauRuntimeTest {
               ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
       assertEquals(ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, exceeded.kind());
       assertTrue(exceeded.message().contains("depth"));
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
+      assertInstanceOf(
+          ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
     }
   }
 
@@ -534,7 +551,9 @@ class LuauRuntimeTest {
               ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
       assertEquals(ExecutionResult.LimitExceeded.Kind.VALUE_CODEC, exceeded.kind());
       assertTrue(exceeded.message().contains("buffer byte"));
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
+      assertInstanceOf(
+          ExecutionResult.LimitExceeded.class, instance.invokeExport("run", List.of()));
     }
   }
 
@@ -571,7 +590,12 @@ class LuauRuntimeTest {
           assertInstanceOf(
               ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
       assertTrue(failure.message().contains(expectedMessage), failure::message);
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
+      // The rejected value reset the thread; the same export runs again instead of the VM dying.
+      var again =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
+      assertTrue(again.message().contains(expectedMessage), again::message);
     }
   }
 }

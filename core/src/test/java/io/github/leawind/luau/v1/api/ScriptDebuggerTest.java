@@ -509,7 +509,8 @@ class ScriptDebuggerTest {
       assertNull(requestFailure.get());
       assertTrue(terminated.message().contains("debugger request"));
       assertEquals(1, terminated.metrics().hostCalls());
-      assertTrue(instance.isFaulted());
+      // A termination ends the invocation, not the VM: the instance stays usable.
+      assertFalse(instance.isFaulted());
       assertFalse(instance.debugger().isPaused());
     }
   }
@@ -703,14 +704,11 @@ class ScriptDebuggerTest {
       var terminated =
           assertInstanceOf(ExecutionResult.Terminated.class, instance.debugger().terminate());
       assertTrue(terminated.message().contains("terminated"));
-      assertTrue(instance.isFaulted());
+      // Termination resets the invoked thread; the VM and its breakpoints survive it.
+      assertFalse(instance.isFaulted());
       assertFalse(instance.debugger().isPaused());
       assertTrue(instance.debugger().pauseInfo().isEmpty());
       assertEquals(Set.of(breakpoint), instance.debugger().breakpoints());
-      assertEquals(
-          "Script instance is faulted",
-          assertThrows(IllegalStateException.class, () -> instance.invokeExport("run", List.of()))
-              .getMessage());
 
       instance.reset();
       assertFalse(instance.isFaulted());

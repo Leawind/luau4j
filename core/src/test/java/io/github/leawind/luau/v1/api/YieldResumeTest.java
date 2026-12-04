@@ -105,7 +105,9 @@ class YieldResumeTest {
           new LuauString("boom"),
           assertInstanceOf(ErrorValue.Data.class, failed.errorValue().orElseThrow()).value());
       assertTrue(failed.message().contains("boom"), failed::message);
-      assertTrue(instance.isFaulted());
+      // The failed resume reset the thread, so the chunk is runnable again.
+      assertFalse(instance.isFaulted());
+      assertInstanceOf(ExecutionResult.Yielded.class, instance.execute());
     }
   }
 
@@ -204,9 +206,9 @@ class YieldResumeTest {
       var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
       assertTrue(
           failed.message().contains("Unsupported Luau value type: function"), failed.message());
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
       assertEquals(
-          "Script instance is faulted",
+          "Script instance is not suspended by a yield",
           assertThrows(IllegalStateException.class, () -> instance.resumeYielded(List.of()))
               .getMessage());
     }
@@ -311,7 +313,8 @@ class YieldResumeTest {
         ScriptInstance instance = chunk.createInstance()) {
       var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
       assertTrue(failed.message().contains("Required module cannot yield"), failed.message());
-      assertTrue(instance.isFaulted());
+      assertFalse(instance.isFaulted());
+      assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
     }
   }
 

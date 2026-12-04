@@ -126,7 +126,7 @@ class CoverageTest {
   }
 
   @Test
-  void rejectsCoverageFromAnUnusableInstance() {
+  void rejectsCoverageFromAClosedInstance() {
     var compilation = LuauRuntime.compile(MODULE, PROGRAM, COVERED);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
@@ -138,17 +138,19 @@ class CoverageTest {
           "Script instance is closed",
           assertThrows(IllegalStateException.class, () -> closed.coverage(MODULE)).getMessage());
     }
+  }
 
+  @Test
+  void reportsCoverageAfterAFailedExecution() {
     var failing = LuauRuntime.compile("coverage/failing", "error('boom')", COVERED);
     assertTrue(failing.successful(), () -> failing.diagnostics().toString());
 
     try (CompiledChunk chunk = failing.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
-      assertEquals(
-          "Script instance is faulted",
-          assertThrows(IllegalStateException.class, () -> instance.coverage("coverage/failing"))
-              .getMessage());
+      assertFalse(instance.isFaulted());
+      // A failed run still recorded coverage, and the instance answers after the failure.
+      assertFalse(instance.coverage("coverage/failing").isEmpty());
     }
   }
 
