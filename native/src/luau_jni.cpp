@@ -3865,6 +3865,9 @@ struct HostTypeAlias
     // be reported at its own location.
     std::string moduleName;
     Luau::Location location;
+    // An exported alias enters the global type environment; a private one only backs the exported
+    // aliases of its own module.
+    bool exported = false;
 };
 
 /**
@@ -3908,39 +3911,151 @@ std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source, con
         // into the global scope, and that is what makes the alias visible to every definition file
         // the host globals are loaded from; a private alias stays with the file it is inlined into.
         std::string declaration = source.substr(begin, end - begin);
-        aliases.push_back({alias->name.value, std::move(declaration), moduleName, alias->location});
+        aliases.push_back({alias->name.value, std::move(declaration), moduleName, alias->location, alias->exported});
     }
     return aliases;
 }
 
-/** Appends one diagnostic per error a definition file reported, keeping its own location. */
+/**
+ * One host type alias as it lands in the definition file the type checker loads. The span is the
+ * declaration's place in that file, so a diagnostic on it can move back to the host declaration.
+ */
+struct InlinedHostTypeAlias
+{
+    const HostTypeAlias* alias = nullptr;
+    size_t begin = 0;
+    size_t end = 0;
+};
+
+/**
+ * A definition file that carries nothing but the host type aliases, and the map from a position in
+ * it back to the host module declaration the alias was copied from. Loading the aliases apart from
+ * the globals keeps their errors independent of the globals.
+ */
+struct HostTypeAliasBlock
+{
+    std::string source;
+    std::vector<size_t> lineStarts{0};
+    std::vector<InlinedHostTypeAlias> aliases;
+
+    void append(const HostTypeAlias& alias)
+    {
+        const InlinedHostTypeAlias inlined{&alias, source.size(), source.size() + alias.declaration.size()};
+        source += alias.declaration;
+        source += '\n';
+        for (size_t index = inlined.begin; index < source.size(); ++index)
+        {
+            if (source[index] == '\n')
+                lineStarts.push_back(index + 1);
+        }
+        aliases.push_back(inlined);
+    }
+
+    size_t offsetOf(const Luau::Position& position) const
+    {
+        if (position.line >= lineStarts.size())
+            return source.size();
+        return std::min(source.size(), lineStarts[position.line] + position.column);
+    }
+
+    /** The alias whose declaration contains the offset, or the closest one before it. */
+    const InlinedHostTypeAlias* find(size_t offset) const
+    {
+        if (aliases.empty())
+            return nullptr;
+        const InlinedHostTypeAlias* found = &aliases.front();
+        for (const InlinedHostTypeAlias& alias : aliases)
+        {
+            if (alias.begin > offset)
+                break;
+            found = &alias;
+        }
+        return found;
+    }
+};
+
+/** Moves a byte offset inside one inlined alias back to the host module declaration. */
+Luau::Position aliasSourcePosition(const HostTypeAlias& alias, size_t offset)
+{
+    Luau::Position position = alias.location.begin;
+    const size_t limit = std::min(offset, alias.declaration.size());
+    for (size_t index = 0; index < limit; ++index)
+    {
+        if (alias.declaration[index] == '\n')
+        {
+            position.line++;
+            position.column = 0;
+        }
+        else
+        {
+            position.column++;
+        }
+    }
+    return position;
+}
+
+/**
+ * Moves a location inside the alias block back to the host module declaration it was copied from.
+ * A position after an alias, such as the newline that separates two declarations, stays with that
+ * alias, so an error reported at the end of the file still points at a declaration.
+ */
+Luau::Location aliasSourceLocation(const HostTypeAliasBlock& block, const Luau::Location& location)
+{
+    const InlinedHostTypeAlias* inlined = block.find(block.offsetOf(location.begin));
+    if (inlined == nullptr)
+        return location;
+    const auto relative = [&](const Luau::Position& position)
+    {
+        const size_t offset = block.offsetOf(position);
+        return std::min(std::max(offset, inlined->begin), inlined->end) - inlined->begin;
+    };
+    return Luau::Location{
+        aliasSourcePosition(*inlined->alias, relative(location.begin)),
+        aliasSourcePosition(*inlined->alias, relative(location.end)),
+    };
+}
+
+/**
+ * Appends one diagnostic per error a definition file reported. When the file carries the host type
+ * aliases, each diagnostic is reported against the host module declaration the alias came from.
+ */
 void appendDefinitionErrors(
     const Luau::LoadDefinitionFileResult& result,
     const std::string& definitionName,
-    const std::string& globalName,
+    const std::string& failureMessage,
+    const HostTypeAliasBlock* aliasBlock,
     std::vector<CompilationDiagnosticData>& diagnostics
 )
 {
     const size_t before = diagnostics.size();
-    for (const Luau::ParseError& error : result.parseResult.errors)
+    const auto append = [&](int stage, const char* code, const std::string& message, const Luau::Location& location)
     {
-        diagnostics.push_back(
-            locationDiagnostic(DIAGNOSTIC_PARSE, DIAGNOSTIC_ERROR, "SyntaxError", definitionName, error.getMessage(), error.getLocation())
-        );
-    }
+        if (aliasBlock != nullptr)
+        {
+            const InlinedHostTypeAlias* inlined = aliasBlock->find(aliasBlock->offsetOf(location.begin));
+            if (inlined != nullptr)
+            {
+                diagnostics.push_back(
+                    locationDiagnostic(stage, DIAGNOSTIC_ERROR, code, inlined->alias->moduleName, message, aliasSourceLocation(*aliasBlock, location))
+                );
+                return;
+            }
+        }
+        diagnostics.push_back(locationDiagnostic(stage, DIAGNOSTIC_ERROR, code, definitionName, message, location));
+    };
+    for (const Luau::ParseError& error : result.parseResult.errors)
+        append(DIAGNOSTIC_PARSE, "SyntaxError", error.getMessage(), error.getLocation());
     if (result.module != nullptr)
     {
         for (const Luau::TypeError& error : result.module->errors)
         {
             const bool syntax = Luau::get<Luau::SyntaxError>(error) != nullptr;
-            diagnostics.push_back(locationDiagnostic(
+            append(
                 syntax ? DIAGNOSTIC_PARSE : DIAGNOSTIC_TYPE,
-                DIAGNOSTIC_ERROR,
                 syntax ? "SyntaxError" : "TypeError",
-                definitionName,
                 Luau::toString(error, Luau::TypeErrorToStringOptions{}),
                 error.location
-            ));
+            );
         }
     }
     if (diagnostics.size() == before)
@@ -3949,18 +4064,19 @@ void appendDefinitionErrors(
         diagnostic.stage = DIAGNOSTIC_TYPE;
         diagnostic.severity = DIAGNOSTIC_ERROR;
         diagnostic.moduleName = definitionName;
-        diagnostic.message = "The declaration of global '" + globalName + "' could not be loaded";
+        diagnostic.message = failureMessage;
         diagnostics.push_back(std::move(diagnostic));
     }
 }
 
 /**
- * Declares the host's globals to the type checker. Each global is loaded as a definition file that
- * carries the host type aliases and declares the global with the contract's type expression; the
- * values themselves are pushed into each VM separately.
+ * Declares the host's globals to the type checker. The host type aliases are loaded first as a
+ * definition file of their own, so their errors are reported once and do not depend on the order of
+ * the globals; each global then gets a definition file that declares it with the contract's type
+ * expression. The values themselves are pushed into each VM separately.
  *
- * <p>Returns whether every global was declared. A declaration that fails reports the errors the
- * definition file produced, each with the location inside that file.
+ * <p>Returns whether the whole contract was declared. A part that fails reports the errors it
+ * produced, each with the location of the declaration it came from.
  */
 bool declareHostGlobals(
     Luau::Frontend& frontend,
@@ -3971,44 +4087,139 @@ bool declareHostGlobals(
 )
 {
     // A host type that would shadow a builtin such as `string` is left to the builtin, so the type
-    // expressions of every global keep their usual meaning, and the first module to declare a name
-    // owns it. Both decisions are the host's to make, so a name that loses gets a warning at the
-    // location it was declared.
-    std::string typeAliases;
-    std::unordered_set<std::string> declaredNames{"__host_global"};
+    // expressions of every global keep their usual meaning, and the first module to declare an
+    // exported name owns it. Both decisions are the host's to make, so a name that loses gets a
+    // warning at the location it was declared. Two aliases of different modules cannot share a name
+    // unless both are exported: only the exported ones enter the global scope, so an inlined
+    // private alias would silently capture the references of the other module's aliases.
+    HostTypeAliasBlock aliasBlock;
+    std::unordered_map<std::string, const HostTypeAlias*> declaredNames;
+    bool conflictingAliases = false;
     for (const std::vector<HostTypeAlias>& moduleAliases : hostTypeAliases)
     {
         for (const HostTypeAlias& alias : moduleAliases)
         {
-            const bool builtin = frontend.globals.globalScope->exportedTypeBindings.count(alias.name) != 0;
-            if (builtin || !declaredNames.insert(alias.name).second)
+            if (alias.name == "__host_global")
             {
                 diagnostics.push_back(locationDiagnostic(
                     DIAGNOSTIC_TYPE,
                     DIAGNOSTIC_WARNING,
                     nullptr,
                     alias.moduleName,
-                    "The type alias '" + alias.name + "' is ignored: " +
-                        (builtin ? "a builtin type of that name is used instead" : "an earlier host module already declares that name"),
+                    "The type alias '__host_global' is ignored: the name is reserved for the host global declarations",
                     alias.location
                 ));
                 continue;
             }
-            typeAliases += alias.declaration;
-            typeAliases += "\n";
+
+            const bool builtin = frontend.globals.globalScope->exportedTypeBindings.count(alias.name) != 0;
+            if (builtin)
+            {
+                diagnostics.push_back(locationDiagnostic(
+                    DIAGNOSTIC_TYPE,
+                    DIAGNOSTIC_WARNING,
+                    nullptr,
+                    alias.moduleName,
+                    "The type alias '" + alias.name + "' is ignored: a builtin type of that name is used instead",
+                    alias.location
+                ));
+                continue;
+            }
+
+            const auto [owner, inserted] = declaredNames.emplace(alias.name, &alias);
+            if (!inserted)
+            {
+                const HostTypeAlias& earlier = *owner->second;
+                if (earlier.moduleName == alias.moduleName)
+                {
+                    diagnostics.push_back(locationDiagnostic(
+                        DIAGNOSTIC_TYPE,
+                        DIAGNOSTIC_WARNING,
+                        nullptr,
+                        alias.moduleName,
+                        "The type alias '" + alias.name + "' is ignored: the host module declares that name more than once",
+                        alias.location
+                    ));
+                }
+                else if (earlier.exported && alias.exported)
+                {
+                    diagnostics.push_back(locationDiagnostic(
+                        DIAGNOSTIC_TYPE,
+                        DIAGNOSTIC_WARNING,
+                        nullptr,
+                        alias.moduleName,
+                        "The type alias '" + alias.name + "' is ignored: an earlier host module already declares that name",
+                        alias.location
+                    ));
+                }
+                else
+                {
+                    const auto describe = [](const HostTypeAlias& declared)
+                    {
+                        return std::string(declared.exported ? "exported" : "private") + " type alias '" + declared.name + "' of host module '" +
+                               declared.moduleName + "'";
+                    };
+                    diagnostics.push_back(locationDiagnostic(
+                        DIAGNOSTIC_TYPE,
+                        DIAGNOSTIC_ERROR,
+                        nullptr,
+                        alias.moduleName,
+                        "The " + describe(alias) + " conflicts with the " + describe(earlier) +
+                            ": a private type alias cannot be shared between host modules. Rename one of them or export both",
+                        alias.location
+                    ));
+                    conflictingAliases = true;
+                }
+                continue;
+            }
+
+            aliasBlock.append(alias);
+        }
+    }
+    if (conflictingAliases)
+        return false;
+
+    if (!aliasBlock.source.empty())
+    {
+        const std::string aliasDefinitionName = "@host-types";
+        Luau::LoadDefinitionFileResult result = frontend.loadDefinitionFile(
+            frontend.globals,
+            frontend.globals.globalScope,
+            aliasBlock.source,
+            aliasDefinitionName,
+            /* captureComments */ false,
+            /* typeCheckForAutocomplete */ false
+        );
+        if (!result.success)
+        {
+            appendDefinitionErrors(result, aliasDefinitionName, "The host type aliases could not be loaded", &aliasBlock, diagnostics);
+            return false;
         }
     }
 
-    const size_t errorsBefore = diagnostics.size();
+    // A name that cannot be an identifier has no declaration the type checker could add, while the
+    // VM still puts the value into the global table. Declaring the rest of the contract would make
+    // that part look checked, so the whole contract fails here.
+    bool validNames = true;
+    for (const std::string& globalName : globalNames)
+    {
+        if (isLuauIdentifier(globalName))
+            continue;
+        CompilationDiagnosticData diagnostic;
+        diagnostic.stage = DIAGNOSTIC_TYPE;
+        diagnostic.severity = DIAGNOSTIC_ERROR;
+        diagnostic.moduleName = "@host-global/" + globalName;
+        diagnostic.message = "The global '" + globalName + "' cannot be declared: that name is not a Luau identifier";
+        diagnostics.push_back(std::move(diagnostic));
+        validNames = false;
+    }
+    if (!validNames)
+        return false;
+
+    bool declared = true;
     for (size_t index = 0; index < globalNames.size(); ++index)
     {
-        // The aliases are loaded once: an exported one enters the global scope, where the later
-        // definition files resolve it.
-        std::string definition = index == 0 ? typeAliases : std::string();
-        definition += "type __host_global = " + globalTypeExprs[index] + "\n";
-        if (isLuauIdentifier(globalNames[index]))
-            definition += "declare " + globalNames[index] + ": __host_global\n";
-
+        const std::string definition = "type __host_global = " + globalTypeExprs[index] + "\ndeclare " + globalNames[index] + ": __host_global\n";
         const std::string definitionName = "@host-global/" + globalNames[index];
         Luau::LoadDefinitionFileResult result = frontend.loadDefinitionFile(
             frontend.globals,
@@ -4021,15 +4232,12 @@ bool declareHostGlobals(
         if (result.success)
             continue;
 
-        appendDefinitionErrors(result, definitionName, globalNames[index], diagnostics);
+        appendDefinitionErrors(
+            result, definitionName, "The declaration of global '" + globalNames[index] + "' could not be loaded", nullptr, diagnostics
+        );
+        declared = false;
     }
-
-    for (size_t index = errorsBefore; index < diagnostics.size(); ++index)
-    {
-        if (diagnostics[index].severity == DIAGNOSTIC_ERROR)
-            return false;
-    }
-    return true;
+    return declared;
 }
 
 /**
