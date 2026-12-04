@@ -2,6 +2,7 @@ package io.github.leawind.luau.v1.api;
 
 import io.github.leawind.luau.internal.jni.NativeBindings;
 import io.github.leawind.luau.internal.jni.NativeDebugValue;
+import io.github.leawind.luau.internal.jni.NativeHostCallResult;
 import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
 import io.github.leawind.luau.internal.jni.NativeValue;
@@ -9,6 +10,7 @@ import io.github.leawind.luau.internal.jni.NativeValueCodec;
 import io.github.leawind.luau.v1.api.debug.FunctionCoverage;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
+import io.github.leawind.luau.v1.api.host.HostCallException;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
@@ -18,6 +20,8 @@ import io.github.leawind.luau.v1.api.runtime.GcOperation;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
+import io.github.leawind.luau.v1.api.value.HandleRegistry;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
@@ -77,6 +81,7 @@ public final class ScriptInstance implements AutoCloseable {
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
   private NativeHostRegistry hostRegistry;
+  private HandleRegistry handleRegistry;
   private long nativeHandle;
   private boolean faulted;
   private boolean exportsBound;
@@ -140,6 +145,9 @@ public final class ScriptInstance implements AutoCloseable {
     this.ownerThread = Thread.currentThread();
     this.hostRegistry = NativeHostRegistry.create(this.hostModules);
     this.nativeHandle = openNativeInstance(this.hostRegistry);
+    // Every VM generation owns its reference slots, so a handle from an earlier one is dead.
+    this.handleRegistry = new HandleRegistry(nativeHandle, this, ownerThread);
+    this.hostRegistry.bindReferences(handleRegistry);
     this.debugger = new ScriptDebugger(this);
   }
 
@@ -219,6 +227,7 @@ public final class ScriptInstance implements AutoCloseable {
 
   private ExecutionResult executeInternal(HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
+    handleRegistry.drain();
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
@@ -233,7 +242,8 @@ public final class ScriptInstance implements AutoCloseable {
                   budget.maxRuntimeNanos(),
                   budget.maxInterruptChecks(),
                   budget.maxHostCalls(),
-                  budget.maxHostOutputBytes()));
+                  budget.maxHostOutputBytes()),
+              handleRegistry);
       acceptInvocationResult(result, PausedOperation.EXECUTE, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -302,6 +312,7 @@ public final class ScriptInstance implements AutoCloseable {
 
   private ExecutionResult initializeInternal(HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
+    handleRegistry.drain();
     checkUsable();
     Objects.requireNonNull(hostContext, "hostContext");
     Objects.requireNonNull(budget, "budget");
@@ -316,7 +327,8 @@ public final class ScriptInstance implements AutoCloseable {
                   budget.maxRuntimeNanos(),
                   budget.maxInterruptChecks(),
                   budget.maxHostCalls(),
-                  budget.maxHostOutputBytes()));
+                  budget.maxHostOutputBytes()),
+              handleRegistry);
       acceptInvocationResult(result, PausedOperation.INITIALIZE, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -409,6 +421,7 @@ public final class ScriptInstance implements AutoCloseable {
   private ExecutionResult invokeExportInternal(
       String name, List<LuauValue> arguments, HostCallContext hostContext, ExecutionBudget budget) {
     checkOwnerThread();
+    handleRegistry.drain();
     checkUsable();
     validateExportName(name);
     Objects.requireNonNull(arguments, "arguments");
@@ -418,12 +431,12 @@ public final class ScriptInstance implements AutoCloseable {
       throw new IllegalStateException("Script instance has no export table");
     }
 
-    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments));
+    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments), handleRegistry);
     beginInvocation();
     try {
       ExecutionResult result =
           NativeResultDecoder.decodeExecutionResult(
-              NativeBindings.invokeExport(
+              NativeBindings.callExport(
                   nativeHandle,
                   name.getBytes(StandardCharsets.UTF_8),
                   nativeArguments,
@@ -431,7 +444,8 @@ public final class ScriptInstance implements AutoCloseable {
                   budget.maxRuntimeNanos(),
                   budget.maxInterruptChecks(),
                   budget.maxHostCalls(),
-                  budget.maxHostOutputBytes()));
+                  budget.maxHostOutputBytes()),
+              handleRegistry);
       acceptInvocationResult(result, PausedOperation.INVOKE_EXPORT, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -488,6 +502,156 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   /**
+   * Calls a value from the host: the upstream push-value-then-call primitive.
+   *
+   * <p>This is {@code lua_pcall} shaped: the value is pushed as it is and called, so any callable
+   * value works, including a table that carries a {@code __call} metatable, a {@link LuauFunction}
+   * a script handed over earlier, and a {@code HostFunction}. The invocation is a protected call: a
+   * script error is reported as a result instead of being thrown, and the call runs under the
+   * budget, yield and debugger facilities of the instance.
+   *
+   * <p>{@link #invokeExport(String, List)} is the same operation with the value read from the
+   * stored export table by name first.
+   *
+   * @param callable the value to call
+   * @param arguments the arguments to pass, in order
+   * @return the execution result
+   * @throws IllegalStateException if the instance is closed, faulted, executing, yielded or paused,
+   *     or the call runs on another thread
+   * @throws NullPointerException if an argument is null or {@code arguments} contains null
+   */
+  public synchronized ExecutionResult call(
+      LuauValue callable, List<? extends LuauMember> arguments) {
+    return call(callable, arguments, HostCallContext.empty(), ExecutionBudget.DEFAULT);
+  }
+
+  /**
+   * Calls a value from the host with an explicit budget.
+   *
+   * @param callable the value to call
+   * @param arguments the arguments to pass, in order
+   * @param budget the limits for this invocation
+   * @return the execution result
+   */
+  public synchronized ExecutionResult call(
+      LuauValue callable, List<? extends LuauMember> arguments, ExecutionBudget budget) {
+    return call(callable, arguments, HostCallContext.empty(), budget);
+  }
+
+  /**
+   * Calls a value from the host with Java-only host capabilities.
+   *
+   * @param callable the value to call
+   * @param arguments the arguments to pass, in order
+   * @param hostContext the capabilities passed to every host call of this invocation
+   * @return the execution result
+   */
+  public synchronized ExecutionResult call(
+      LuauValue callable, List<? extends LuauMember> arguments, HostCallContext hostContext) {
+    return call(callable, arguments, hostContext, ExecutionBudget.DEFAULT);
+  }
+
+  /**
+   * Calls a value from the host with explicit host capabilities and limits.
+   *
+   * @param callable the value to call
+   * @param arguments the arguments to pass, in order
+   * @param hostContext the capabilities passed to every host call of this invocation
+   * @param budget the limits for this invocation
+   * @return the execution result
+   * @throws NullPointerException if an argument is null or {@code arguments} contains null
+   */
+  public synchronized ExecutionResult call(
+      LuauValue callable,
+      List<? extends LuauMember> arguments,
+      HostCallContext hostContext,
+      ExecutionBudget budget) {
+    return callInternal(callable, arguments, hostContext, budget);
+  }
+
+  private ExecutionResult callInternal(
+      LuauValue callable,
+      List<? extends LuauMember> arguments,
+      HostCallContext hostContext,
+      ExecutionBudget budget) {
+    checkOwnerThread();
+    handleRegistry.drain();
+    checkUsable();
+    Objects.requireNonNull(callable, "callable");
+    Objects.requireNonNull(arguments, "arguments");
+    Objects.requireNonNull(hostContext, "hostContext");
+    Objects.requireNonNull(budget, "budget");
+
+    NativeValue nativeCallable =
+        NativeValueCodec.toNativeValues(List.of(callable), handleRegistry)[0];
+    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments), handleRegistry);
+    beginInvocation();
+    try {
+      ExecutionResult result =
+          NativeResultDecoder.decodeExecutionResult(
+              NativeBindings.call(
+                  nativeHandle,
+                  nativeCallable,
+                  nativeArguments,
+                  hostContext,
+                  budget.maxRuntimeNanos(),
+                  budget.maxInterruptChecks(),
+                  budget.maxHostCalls(),
+                  budget.maxHostOutputBytes()),
+              handleRegistry);
+      acceptInvocationResult(result, PausedOperation.CALL, hostContext);
+      return result;
+    } catch (RuntimeException | Error throwable) {
+      faulted = true;
+      throw throwable;
+    } finally {
+      running = false;
+    }
+  }
+
+  /**
+   * Calls a function handle from inside a host call.
+   *
+   * <p>This is the upstream {@code lua_pcall} on the running thread. It is internal to {@link
+   * LuauFunction#invoke(List)}, which documents what a host function sees.
+   *
+   * @param function the handle to call
+   * @param arguments the arguments to pass, in order
+   * @return the values the function returned
+   * @throws HostCallException if the function raised an error
+   * @throws IllegalStateException if the call does not run inside a host call of this instance
+   */
+  public List<LuauValue> invokeInHostCall(
+      LuauFunction function, List<? extends LuauMember> arguments) throws HostCallException {
+    checkOwnerThread();
+    Objects.requireNonNull(function, "function");
+    Objects.requireNonNull(arguments, "arguments");
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (function.instance() != this) {
+      throw new IllegalStateException(
+          "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+    var nativeArguments = NativeValueCodec.toNativeValues(List.copyOf(arguments), handleRegistry);
+    NativeHostCallResult result =
+        NativeBindings.invokeReference(
+            nativeHandle, HandleRegistry.referenceOf(function), nativeArguments);
+    byte[] messageBytes = result.messageUtf8();
+    String message = messageBytes == null ? "" : new String(messageBytes, StandardCharsets.UTF_8);
+    if (result.status() == 0) {
+      return NativeValueCodec.fromNativeValues(result.values(), handleRegistry);
+    }
+    NativeValue errorValue = result.errorValue();
+    if (errorValue == null) {
+      throw new HostCallException(
+          message.isEmpty() ? "The invoked Luau function raised an error" : message);
+    }
+    throw HostCallException.withValue(
+        message, NativeValueCodec.fromNativeValue(errorValue, handleRegistry));
+  }
+
+  /**
    * Resumes an invocation that the script suspended with {@code coroutine.yield}.
    *
    * <p>The values become the results of the yield expression, exactly as a coroutine resume would
@@ -521,12 +685,13 @@ public final class ScriptInstance implements AutoCloseable {
 
     PausedOperation operation = yieldedOperation;
     HostCallContext hostContext = yieldedHostContext;
-    var nativeValues = NativeValueCodec.toNativeValues(List.copyOf(values));
+    var nativeValues = NativeValueCodec.toNativeValues(List.copyOf(values), handleRegistry);
     beginInvocation();
     try {
       ExecutionResult result =
           NativeResultDecoder.decodeExecutionResult(
-              NativeBindings.resumeYieldedInstance(nativeHandle, nativeValues, hostContext));
+              NativeBindings.resumeYieldedInstance(nativeHandle, nativeValues, hostContext),
+              handleRegistry);
       acceptInvocationResult(result, operation, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -575,12 +740,14 @@ public final class ScriptInstance implements AutoCloseable {
 
     PausedOperation operation = yieldedOperation;
     HostCallContext hostContext = yieldedHostContext;
-    NativeValue nativeError = NativeValueCodec.toNativeValues(List.of(errorValue))[0];
+    NativeValue nativeError =
+        NativeValueCodec.toNativeValues(List.of(errorValue), handleRegistry)[0];
     beginInvocation();
     try {
       ExecutionResult result =
           NativeResultDecoder.decodeExecutionResult(
-              NativeBindings.resumeYieldedErrorInstance(nativeHandle, nativeError, hostContext));
+              NativeBindings.resumeYieldedErrorInstance(nativeHandle, nativeError, hostContext),
+              handleRegistry);
       acceptInvocationResult(result, operation, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -638,6 +805,9 @@ public final class ScriptInstance implements AutoCloseable {
    */
   public synchronized int gc(GcOperation operation, int data) {
     checkOwnerThread();
+    if (nativeHandle != 0) {
+      handleRegistry.drain();
+    }
     if (nativeHandle == 0) {
       throw new IllegalStateException("Script instance is closed");
     }
@@ -734,12 +904,17 @@ public final class ScriptInstance implements AutoCloseable {
       NativeHostRegistry replacementRegistry = NativeHostRegistry.create(hostModules);
       long replacement = openNativeInstance(replacementRegistry);
       // The handle is cleared first so that a host callback raised while the old VM is torn down
-      // finds the instance closed instead of reaching a half-freed VM.
+      // finds the instance closed instead of reaching a half-freed VM. The reference registry is
+      // closed with it, which is what makes every handle of the old VM unusable.
       long previous = nativeHandle;
+      HandleRegistry previousHandles = handleRegistry;
       nativeHandle = 0;
+      previousHandles.close();
       NativeBindings.closeInstance(previous);
       nativeHandle = replacement;
+      handleRegistry = new HandleRegistry(replacement, this, ownerThread);
       hostRegistry = replacementRegistry;
+      hostRegistry.bindReferences(handleRegistry);
       faulted = false;
       exportsBound = false;
       clearPause();
@@ -768,7 +943,9 @@ public final class ScriptInstance implements AutoCloseable {
       if (nativeHandle != 0) {
         // Cleared before the close for the same reason as in reset: teardown raises host callbacks.
         long previous = nativeHandle;
+        HandleRegistry previousHandles = handleRegistry;
         nativeHandle = 0;
+        previousHandles.close();
         NativeBindings.closeInstance(previous);
         clearPause();
         clearYield();
@@ -847,6 +1024,13 @@ public final class ScriptInstance implements AutoCloseable {
     if (pausedOperation == null) {
       throw new IllegalStateException("Script instance is not paused");
     }
+  }
+
+  /**
+   * Returns the reference registry of the current VM; used by the debugger and the host registry.
+   */
+  HandleRegistry handleRegistry() {
+    return handleRegistry;
   }
 
   synchronized long debuggerHandle() {
@@ -932,7 +1116,8 @@ public final class ScriptInstance implements AutoCloseable {
           NativeResultDecoder.decodeExecutionResult(
               error == null
                   ? NativeBindings.resumeInstance(nativeHandle, hostContext, stepMode)
-                  : NativeBindings.resumeInstanceError(nativeHandle, hostContext, error));
+                  : NativeBindings.resumeInstanceError(nativeHandle, hostContext, error),
+              handleRegistry);
       acceptInvocationResult(result, operation, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -953,7 +1138,7 @@ public final class ScriptInstance implements AutoCloseable {
     debugger.invalidatePause();
     ExecutionResult result =
         NativeResultDecoder.decodeExecutionResult(
-            NativeBindings.terminatePausedInstance(nativeHandle));
+            NativeBindings.terminatePausedInstance(nativeHandle), handleRegistry);
     if (!(result instanceof ExecutionResult.Terminated)) {
       faulted = true;
       clearPause();
@@ -1020,6 +1205,7 @@ public final class ScriptInstance implements AutoCloseable {
   private enum PausedOperation {
     EXECUTE,
     INITIALIZE,
-    INVOKE_EXPORT
+    INVOKE_EXPORT,
+    CALL
   }
 }

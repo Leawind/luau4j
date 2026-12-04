@@ -9,6 +9,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
+import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -160,12 +161,15 @@ public final class CompiledChunk implements AutoCloseable {
     Objects.requireNonNull(budget, "budget");
 
     try {
+      // A one-shot execution closes its VM as it returns, so it cannot hand out a handle.
+      NativeHostRegistry hostRegistry = NativeHostRegistry.create(hostModules);
+      hostRegistry.bindReferences(HandleRegistry.detached());
       var result =
           NativeBindings.execute(
               rootModuleNameUtf8,
               moduleNamesUtf8,
               bytecodes,
-              NativeHostRegistry.create(hostModules),
+              hostRegistry,
               hostContext,
               budget.maxRuntimeNanos(),
               budget.maxInterruptChecks(),

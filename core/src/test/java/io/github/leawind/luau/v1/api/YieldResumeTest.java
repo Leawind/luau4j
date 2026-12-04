@@ -13,6 +13,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ErrorValue;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
@@ -189,7 +190,7 @@ class YieldResumeTest {
   }
 
   @Test
-  void rejectsYieldValuesThatCannotCrossTheValueBoundary() {
+  void yieldedFunctionValuesCrossAsHandles() {
     var compilation =
         LuauRuntime.compile(
             "yield/function-value",
@@ -203,14 +204,17 @@ class YieldResumeTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
-      var failed = assertInstanceOf(ExecutionResult.RuntimeFailed.class, instance.execute());
-      assertTrue(
-          failed.message().contains("Unsupported Luau value type: function"), failed.message());
-      assertFalse(instance.isFaulted());
+      var yielded = assertInstanceOf(ExecutionResult.Yielded.class, instance.execute());
+      LuauFunction handle = assertInstanceOf(LuauFunction.class, yielded.values().get(0));
+
       assertEquals(
-          "Script instance is not suspended by a yield",
-          assertThrows(IllegalStateException.class, () -> instance.resumeYielded(List.of()))
-              .getMessage());
+          List.of(new LuauNumber(0)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.resumeYielded(List.of()))
+              .values());
+      assertEquals(
+          List.of(new LuauNumber(1)),
+          assertInstanceOf(ExecutionResult.Completed.class, instance.call(handle, List.of()))
+              .values());
     }
   }
 

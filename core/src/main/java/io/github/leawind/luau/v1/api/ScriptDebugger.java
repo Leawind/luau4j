@@ -749,7 +749,7 @@ public final class ScriptDebugger {
     if (value instanceof LuauValue data) {
       return new NativeDebugValue(
           0,
-          NativeValueCodec.toNativeValues(List.of(data))[0],
+          NativeValueCodec.toNativeValues(List.of(data), instance.handleRegistry())[0],
           null,
           null,
           EMPTY_BYTES,
@@ -872,7 +872,10 @@ public final class ScriptDebugger {
 
   private DebugValue decodeValue(NativeDebugValue nativeValue) {
     return switch (nativeValue.kind()) {
-      case 0 -> NativeValueCodec.fromNativeValues(new NativeValue[] {nativeValue.data()}).get(0);
+      case 0 ->
+          NativeValueCodec.fromNativeValues(
+                  new NativeValue[] {nativeValue.data()}, instance.handleRegistry())
+              .get(0);
       case 1 -> decodeFunction(nativeValue.function());
       case 2 -> decodeThread(nativeValue.thread());
       case 3 ->

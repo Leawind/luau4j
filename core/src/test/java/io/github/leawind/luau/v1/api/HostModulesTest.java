@@ -17,6 +17,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -332,7 +333,8 @@ class HostModulesTest {
           factories.incrementAndGet();
           AtomicInteger counter = new AtomicInteger();
           return LuauTable.builder()
-              .field("echo", (HostFunction) (context, arguments) -> arguments)
+              .field(
+                  "echo", (HostFunction) (context, arguments) -> List.<LuauMember>copyOf(arguments))
               .field(
                   "next",
                   (HostFunction)

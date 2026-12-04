@@ -14,6 +14,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -420,7 +421,7 @@ class HostValuesTest {
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { take: (any) -> any }",
-                () -> LuauTable.of("take", (HostFunction) (context, arguments) -> arguments),
+                () -> LuauTable.of("take", (HostFunction) (context, arguments) -> List.copyOf(arguments)),
                 """
                 local host = require("test/values@1")
                 return {
@@ -473,7 +474,10 @@ class HostValuesTest {
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { echo: (any) -> any }",
-                () -> LuauTable.of("echo", (HostFunction) (context, arguments) -> arguments),
+                () ->
+                    LuauTable.of(
+                        "echo",
+                        (HostFunction) (context, arguments) -> List.<LuauMember>copyOf(arguments)),
                 """
                 local host = require("test/values@1")
                 return {
@@ -558,7 +562,7 @@ class HostValuesTest {
   }
 
   @Test
-  void hostTablesCarryingFunctionsCannotBeHandedBack() {
+  void hostTablesCarryingFunctionsCrossAsHandles() {
     HostFunction constant = (context, arguments) -> List.of(new LuauNumber(42));
 
     try (CompiledChunk chunk =
@@ -570,11 +574,13 @@ class HostValuesTest {
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
-      var failure =
-          assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class,
-              instance.invokeExport("pass", List.of(LuauTable.of("constant", constant))));
-      assertTrue(failure.message().contains("function"), failure::message);
+      var passed =
+          completed(instance.invokeExport("pass", List.of(LuauTable.of("constant", constant))));
+      LuauTable table = assertInstanceOf(LuauTable.class, passed.values().get(0));
+      LuauFunction handle = assertInstanceOf(LuauFunction.class, table.values().get("constant"));
+      assertTrue(handle.isValid());
+      assertEquals(
+          List.of(new LuauNumber(42)), completed(instance.call(handle, List.of())).values());
     }
   }
 

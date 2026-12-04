@@ -3,6 +3,7 @@ package io.github.leawind.luau.internal.jni;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -14,17 +15,20 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class NativeValueCodecTest {
+  /** A registry with no VM behind it: these tests transfer data values only. */
+  private static final HandleRegistry NO_VM = new HandleRegistry(0, null, Thread.currentThread());
+
   @Test
   void preservesUtf8TableKeysWithoutSharingInternalArrays() {
     LuauValue original =
         LuauTable.of(
             Map.of("emoji😀\0", new LuauArray(List.of(new LuauString(""), new LuauBoolean(true)))));
 
-    NativeValue[] encoded = NativeValueCodec.toNativeValues(List.of(original));
+    NativeValue[] encoded = NativeValueCodec.toNativeValues(List.of(original), NO_VM);
     byte[][] leakedKeys = encoded[0].keysUtf8();
     leakedKeys[0][0] ^= 1;
 
-    assertEquals(List.of(original), NativeValueCodec.fromNativeValues(encoded));
+    assertEquals(List.of(original), NativeValueCodec.fromNativeValues(encoded, NO_VM));
   }
 
   @Test
@@ -36,12 +40,13 @@ class NativeValueCodecTest {
     LuauValue tooDeep = deep;
 
     assertThrows(
-        IllegalArgumentException.class, () -> NativeValueCodec.toNativeValues(List.of(tooDeep)));
+        IllegalArgumentException.class,
+        () -> NativeValueCodec.toNativeValues(List.of(tooDeep), NO_VM));
     assertThrows(
         IllegalArgumentException.class,
         () ->
             NativeValueCodec.toNativeValues(
-                List.of(new LuauArray(Collections.nCopies(10_001, new LuauBoolean(true))))));
+                List.of(new LuauArray(Collections.nCopies(10_001, new LuauBoolean(true)))), NO_VM));
   }
 
   @Test
@@ -51,6 +56,6 @@ class NativeValueCodecTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> NativeValueCodec.fromNativeValues(new NativeValue[] {malformed}));
+        () -> NativeValueCodec.fromNativeValues(new NativeValue[] {malformed}, NO_VM));
   }
 }

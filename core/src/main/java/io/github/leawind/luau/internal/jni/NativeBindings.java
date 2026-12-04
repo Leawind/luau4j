@@ -110,7 +110,17 @@ public final class NativeBindings {
       long maxHostCalls,
       long maxHostOutputBytes);
 
-  public static native NativeExecutionResult invokeExport(
+  public static native NativeExecutionResult call(
+      long handle,
+      NativeValue callable,
+      NativeValue[] arguments,
+      HostCallContext hostContext,
+      long maxRuntimeNanos,
+      long maxInterruptChecks,
+      long maxHostCalls,
+      long maxHostOutputBytes);
+
+  public static native NativeExecutionResult callExport(
       long handle,
       byte[] exportNameUtf8,
       NativeValue[] arguments,
@@ -123,6 +133,11 @@ public final class NativeBindings {
   public static native int bindExports(long handle, int index);
 
   public static native boolean hasExports(long handle);
+
+  public static native NativeHostCallResult invokeReference(
+      long handle, long referenceId, NativeValue[] arguments);
+
+  public static native void releaseReference(long handle, long referenceId);
 
   public static native int setBreakpoint(
       long handle, byte[] moduleNameUtf8, int line, boolean enabled);
