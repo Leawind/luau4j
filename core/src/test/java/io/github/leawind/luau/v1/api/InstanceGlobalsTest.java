@@ -687,6 +687,127 @@ class InstanceGlobalsTest {
   }
 
   @Test
+  void privateAliasesWithTheSameNameInDifferentHostModulesAreRejected() {
+    HostModule first =
+        new HostModule(
+            "alpha/api",
+            "1",
+            """
+            type State = { value: number }
+            export type AlphaApi = { get: () -> State }
+            return (nil :: any) :: AlphaApi
+            """,
+            () -> LuauTable.of("get", (HostFunction) (context, arguments) -> List.of()));
+    HostModule second =
+        new HostModule(
+            "beta/api",
+            "1",
+            """
+            type State = { label: string }
+            export type BetaApi = { get: () -> State }
+            return (nil :: any) :: BetaApi
+            """,
+            () -> LuauTable.of("get", (HostFunction) (context, arguments) -> List.of()));
+
+    var check =
+        LuauRuntime.typecheck(
+            "main",
+            Map.of("main", "return {}"),
+            HostContract.of(Map.of("alpha", "AlphaApi", "beta", "BetaApi"), first, second));
+
+    assertFalse(check.successful(), () -> check.diagnostics().toString());
+    CompilationDiagnostic conflict =
+        check.diagnostics().stream()
+            .filter(diagnostic -> diagnostic.severity() == CompilationDiagnostic.Severity.ERROR)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(check.diagnostics().toString()));
+    assertEquals(CompilationDiagnostic.Stage.TYPE, conflict.stage());
+    assertEquals("beta/api", conflict.moduleName());
+    assertEquals(1, conflict.sourceRange().startLine());
+    assertTrue(conflict.message().contains("'State'"), conflict::message);
+    assertTrue(conflict.message().contains("alpha/api"), conflict::message);
+    assertTrue(conflict.message().contains("beta/api"), conflict::message);
+    assertTrue(conflict.message().contains("private"), conflict::message);
+  }
+
+  @Test
+  void aGlobalNameThatIsNotAnIdentifierFailsTheTypeCheck() {
+    var check =
+        LuauRuntime.typecheck(
+            "main", Map.of("main", "return {}"), HostContract.of(Map.of("api.v1", "number")));
+
+    assertFalse(check.successful(), () -> check.diagnostics().toString());
+    CompilationDiagnostic error =
+        check.diagnostics().stream()
+            .filter(diagnostic -> diagnostic.severity() == CompilationDiagnostic.Severity.ERROR)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(check.diagnostics().toString()));
+    assertEquals(CompilationDiagnostic.Stage.TYPE, error.stage());
+    assertTrue(error.message().contains("'api.v1'"), error::message);
+    assertTrue(error.message().contains("not a Luau identifier"), error::message);
+  }
+
+  @Test
+  void anAliasTypeErrorIsReportedAtTheHostModuleDeclaration() {
+    HostModule host =
+        new HostModule(
+            "broken/api",
+            "1",
+            """
+            -- The alias below names a type that does not exist.
+            export type Api = Missing
+            return (nil :: any) :: Api
+            """,
+            () -> LuauTable.of("get", (HostFunction) (context, arguments) -> List.of()));
+
+    var check =
+        LuauRuntime.typecheck(
+            "main", Map.of("main", "return {}"), HostContract.of(Map.of("api", "Api"), host));
+
+    assertFalse(check.successful(), () -> check.diagnostics().toString());
+    CompilationDiagnostic error =
+        check.diagnostics().stream()
+            .filter(diagnostic -> diagnostic.message().contains("Unknown type 'Missing'"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError(check.diagnostics().toString()));
+    assertEquals("broken/api", error.moduleName());
+    assertEquals(2, error.sourceRange().startLine());
+    assertEquals(19, error.sourceRange().startColumn());
+  }
+
+  @Test
+  void anAliasFailureIsReportedOnceWithoutCascadingToEveryGlobal() {
+    HostModule host =
+        new HostModule(
+            "broken/api",
+            "1",
+            """
+            export type Api = Missing
+            return (nil :: any) :: Api
+            """,
+            () -> LuauTable.of("get", (HostFunction) (context, arguments) -> List.of()));
+
+    var check =
+        LuauRuntime.typecheck(
+            "main",
+            Map.of("main", "return {}"),
+            HostContract.of(Map.of("first", "Api", "second", "Api"), host));
+
+    assertFalse(check.successful(), () -> check.diagnostics().toString());
+    List<CompilationDiagnostic> errors =
+        check.diagnostics().stream()
+            .filter(diagnostic -> diagnostic.severity() == CompilationDiagnostic.Severity.ERROR)
+            .toList();
+    assertEquals(1, errors.size(), () -> check.diagnostics().toString());
+    assertEquals("broken/api", errors.get(0).moduleName());
+    assertTrue(errors.get(0).message().contains("Unknown type 'Missing'"), errors.get(0)::message);
+    assertTrue(
+        check.diagnostics().stream()
+            .noneMatch(diagnostic -> diagnostic.moduleName().startsWith("@host-global/")),
+        () -> check.diagnostics().toString());
+  }
+
+  @Test
   void requireIsReservedAndOtherNamesAreValidated() {
     assertThrows(
         IllegalArgumentException.class,

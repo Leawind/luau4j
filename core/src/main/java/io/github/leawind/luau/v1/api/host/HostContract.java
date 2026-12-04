@@ -18,12 +18,13 @@ import java.util.Objects;
  *
  * <p>A global type is a Luau type expression such as {@code "{ x: number }"} or {@code "(message:
  * string) -> ()"}, resolved against the type aliases the host modules export. A name that is not a
- * Luau identifier cannot be declared, so scripts reach it through the global table and read it as
- * {@code any}.
+ * Luau identifier cannot be declared as a global, so the type check reports an error for it;
+ * scripts can only reach its value through the global table.
  *
- * <p>A type alias becomes global, so a name a builtin already uses keeps its builtin meaning and a
- * name an earlier host module in {@code modules} declares keeps that declaration. Either way the
- * check reports the ignored alias as a warning, located at the declaration it came from.
+ * <p>An exported type alias becomes global, so a name a builtin already uses keeps its builtin
+ * meaning and a name an earlier host module in {@code modules} declares keeps that declaration.
+ * Either way the check reports the ignored alias as a warning, located at the declaration it came
+ * from. Two host modules cannot share a private type alias; the check reports that as an error.
  *
  * @param modules the host modules the program may require
  * @param globalTypes the Luau type of every global the program may read, keyed by its name
