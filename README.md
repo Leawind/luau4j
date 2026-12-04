@@ -10,8 +10,7 @@ A sandboxed [Luau](https://luau.org/) runtime for the JVM.
 Every invocation runs under explicit resource limits.
 
 It targets Java 17 and has no dependencies.
-The native Luau library for every supported platform sits inside the jar, and nothing is downloaded at run time.
-It is also published as a Minecraft mod, for mods that would rather not bundle it.
+The native Luau library for Windows x86_64, Linux x86_64 and aarch64, and macOS x86_64 and aarch64 sits inside the jar, and nothing is downloaded at run time.
 
 ## Get Started
 
@@ -25,7 +24,7 @@ dependencies {
 }
 ```
 
-For a Minecraft mod, take the same version from Modrinth instead:
+A Minecraft mod takes the same version from Modrinth:
 
 ```kotlin
 repositories {
@@ -36,8 +35,6 @@ dependencies {
     modImplementation("maven.modrinth:luau:<version>")
 }
 ```
-
-The jar carries the native library for Windows x86_64, Linux x86_64 and aarch64, and macOS x86_64 and aarch64.
 
 ## Example
 
@@ -62,23 +59,22 @@ try (var chunk = compilation.chunk().orElseThrow();
 
 The root module returns its export table as its first value.
 `initialize()` runs its top-level code and adopts that table, and `invokeExport(name, arguments)` calls a function from it.
-The table is not frozen, so a module keeps writing to it.
-`execute()` runs the root chunk without adopting anything, and `bindExports(index)` adopts a returned table explicitly.
+A chunk that returns no table still runs; `execute()` runs the root chunk without adopting anything, and `bindExports(index)` adopts a returned table explicitly.
 
-A script reaches Java only through what the host supplies: data and behaviour.
-A host table carries methods, and its metatable defines the operators a script applies to it.
-The configuration of an instance supplies globals, which every module of the script can read:
+A script reaches Java only through what the host supplies.
+An instance supplies globals, which every module of the script can read:
 
 ```java
 var api = LuauTable.of("emit", (HostFunction) (context, arguments) -> {
     System.out.println(((LuauString) arguments.get(0)).value());
     return List.of();
 });
-var config = new InstanceConfig(64L << 20, Map.of("api", api));
+var config = InstanceConfig.builder().global("api", api).build();
 ```
 
-A host contract declares the types of those globals for `LuauRuntime.typecheck`, which is a separate step from compiling, and a host module exports host tables to `require`.
-A global that names a standard library closes that library for the instance.
+`InstanceConfig.builder()` fixes the heap limit, the sandbox, the standard libraries opened and the members added to them, whether a host table is read-only for the script, the `require` global and its loader, and the VM callback hooks.
+A host table may carry a metatable that gives it methods and operators.
+A `HostContract` declares the types of the globals and host modules for `LuauRuntime.typecheck`, which runs apart from compiling.
 
 ## Limits and outcomes
 
@@ -89,12 +85,6 @@ One invocation runs under a budget of wall-clock time, safepoint checks, host ca
 A failed call leaves the instance usable: its thread is reset and its globals survive, so a script may fail and run again.
 `isFaulted()` reports the rarer case of a broken native boundary, and `reset()` rebuilds the VM from the same bytecode and configuration.
 An instance belongs to the thread that created it.
-
-## Luau interfaces
-
-The interfaces Luau offers its embedder are passed through rather than reshaped: the callback hooks the VM raises, every compiler option, every garbage-collection operation and the standard libraries an instance opens, script yields and their resumption, the error value of a failure, and a debugger that lists coroutines and frames, reads locals, arguments and upvalues, and reports line coverage.
-
-Every type and member is documented in the javadoc that ships with the release.
 
 ## License
 
