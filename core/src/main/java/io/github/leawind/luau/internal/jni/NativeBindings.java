@@ -148,6 +148,25 @@ public final class NativeBindings {
   public static native NativeValue referenceEntries(long handle, long referenceId);
 
   /**
+   * Copies the bytes a buffer handle names, the upstream {@code lua_tobuffer}.
+   *
+   * @param handle the instance handle
+   * @param referenceId the reference slot of the buffer
+   * @return a copy of the buffer's bytes
+   */
+  public static native byte[] bufferBytes(long handle, long referenceId);
+
+  /**
+   * Writes bytes into a buffer handle in place.
+   *
+   * @param handle the instance handle
+   * @param referenceId the reference slot of the buffer
+   * @param offset the byte offset to write at
+   * @param source the bytes to write
+   */
+  public static native void bufferWrite(long handle, long referenceId, int offset, byte[] source);
+
+  /**
    * Reads one global of the instance thread, the upstream {@code lua_getglobal}.
    *
    * @param handle the instance handle

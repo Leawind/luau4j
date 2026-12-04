@@ -4,6 +4,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauHandle;
@@ -30,6 +31,7 @@ public final class NativeValueCodec {
   static final int FUNCTION_KIND = 8;
   static final int REFERENCE_KIND = 9;
   static final int TABLE_REFERENCE_KIND = 10;
+  static final int BUFFER_REFERENCE_KIND = 11;
 
   private static final int NIL = 0;
   private static final int BOOLEAN = 1;
@@ -40,6 +42,7 @@ public final class NativeValueCodec {
   private static final int VECTOR = 7;
   private static final int REFERENCE = REFERENCE_KIND;
   private static final int TABLE_REFERENCE = TABLE_REFERENCE_KIND;
+  private static final int BUFFER_REFERENCE = BUFFER_REFERENCE_KIND;
   private static final int MAX_DEPTH = 32;
   private static final int MAX_NODES = 10_000;
   private static final int MAX_STRING_BYTES = 512 * 1024;
@@ -221,6 +224,7 @@ public final class NativeValueCodec {
       }
       case REFERENCE -> requireHandles(handles).newFunction(requireReference(value));
       case TABLE_REFERENCE -> requireHandles(handles).newTable(requireReference(value));
+      case BUFFER_REFERENCE -> requireHandles(handles).newBuffer(requireReference(value));
       case TABLE -> {
         NativeValue[] keys = Objects.requireNonNull(value.keys(), "Native table keys");
         NativeValue[] elements = Objects.requireNonNull(value.elements(), "Native table elements");
@@ -278,7 +282,9 @@ public final class NativeValueCodec {
       budget.visit(depth);
       requireUsable(handle, handles);
       return new NativeValue(
-          handle instanceof LuauFunction ? REFERENCE : TABLE_REFERENCE,
+          handle instanceof LuauFunction
+              ? REFERENCE
+              : handle instanceof LuauBufferRef ? BUFFER_REFERENCE : TABLE_REFERENCE,
           false,
           0,
           0,

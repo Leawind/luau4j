@@ -53,6 +53,7 @@ constexpr int VALUE_VECTOR = 7;
 constexpr int VALUE_HOST_FUNCTION = 8;
 constexpr int VALUE_FUNCTION_REFERENCE = 9;
 constexpr int VALUE_TABLE_REFERENCE = 10;
+constexpr int VALUE_BUFFER_REFERENCE = 11;
 
 constexpr size_t VALUE_VECTOR_BYTES = 3 * sizeof(LUA_VECTOR_TYPE);
 
@@ -2144,7 +2145,8 @@ struct ValueCodecContext
     // A host function that keeps the tables it receives declares it, so every table it is given
     // crosses as a reference instead of a copy.
     bool forceTableReferences = false;
-    // One reference per table of this conversion, so a table that appears twice is one handle.
+    // One reference per table or buffer of this conversion, so a value that appears twice is one
+    // handle.
     std::unordered_map<const void*, int64_t> tableReferences;
     // The VM a push is filling, and the tables already pushed into it by identity.
     lua_State* pushOwner = nullptr;
@@ -2264,6 +2266,37 @@ jobject convertTableReference(JNIEnv* env, lua_State* state, int tableIndex, Val
     }
     context.tableReferences.emplace(pointer, reference);
     return newNativeReference(env, VALUE_TABLE_REFERENCE, reference);
+}
+
+/**
+ * Hands the buffer itself over as a handle.
+ *
+ * <p>A buffer is mutable and a script reads and writes it in place, so a copy would lose both its
+ * identity and every change the script makes. One conversion keeps one reference per buffer, so a
+ * buffer that appears twice arrives as two handles to the same value.
+ */
+jobject convertBufferReference(JNIEnv* env, lua_State* state, int bufferIndex, ValueCodecContext& context)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+    {
+        context.fail("Luau buffer references need a script instance");
+        return nullptr;
+    }
+
+    const void* pointer = lua_topointer(state, bufferIndex);
+    const auto existing = context.tableReferences.find(pointer);
+    if (existing != context.tableReferences.end())
+        return newNativeReference(env, VALUE_BUFFER_REFERENCE, existing->second);
+
+    const int64_t reference = instance->retainReference(state, bufferIndex);
+    if (reference == 0)
+    {
+        context.fail("Failed to retain a Luau buffer");
+        return nullptr;
+    }
+    context.tableReferences.emplace(pointer, reference);
+    return newNativeReference(env, VALUE_BUFFER_REFERENCE, reference);
 }
 
 jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth)
@@ -2440,6 +2473,8 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     }
     case LUA_TBUFFER:
     {
+        if (context.allowReferences && !context.forceDataTables)
+            return convertBufferReference(env, state, index, context);
         size_t length = 0;
         const auto* value = static_cast<const char*>(lua_tobuffer(state, index, &length));
         if (!context.addBufferBytes(length))
@@ -2585,6 +2620,7 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
     }
     case VALUE_FUNCTION_REFERENCE:
     case VALUE_TABLE_REFERENCE:
+    case VALUE_BUFFER_REFERENCE:
     {
         const jlong reference = env->CallLongMethod(value, symbols->nativeValueReference);
         if (env->ExceptionCheck())
@@ -6416,6 +6452,86 @@ extern "C"
         }
         return result;
     }
+    /** Pushes a buffer handle and reports its bytes, the upstream lua_tobuffer. */
+    jbyteArray bufferBytesImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a buffer handle in its current state");
+            return nullptr;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        size_t length = 0;
+        const auto* bytes = static_cast<const char*>(lua_tobuffer(state, -1, &length));
+        jbyteArray result = bytes == nullptr ? nullptr : newByteArray(env, std::string_view(bytes, length));
+        lua_pop(state, 1);
+        if (result == nullptr)
+        {
+            throwNativeException(env, "A buffer handle must name a Luau buffer");
+            return nullptr;
+        }
+        return result;
+    }
+
+    /** Writes bytes into a buffer handle in place, through the pointer lua_tobuffer returns. */
+    void bufferWriteImpl(JNIEnv* env, jlong handle, jlong referenceId, jint offset, jbyteArray source)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot write a buffer handle in its current state");
+            return;
+        }
+        if (source == nullptr)
+        {
+            throwNativeException(env, "Native buffer bytes must not be null");
+            return;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return;
+        }
+        size_t length = 0;
+        auto* bytes = static_cast<char*>(lua_tobuffer(state, -1, &length));
+        if (bytes == nullptr)
+        {
+            lua_pop(state, 1);
+            throwNativeException(env, "A buffer handle must name a Luau buffer");
+            return;
+        }
+        const std::string payload = getUtf8Bytes(env, source);
+        if (env->ExceptionCheck())
+        {
+            lua_pop(state, 1);
+            return;
+        }
+        if (offset < 0 || static_cast<size_t>(offset) > length || payload.size() > length - static_cast<size_t>(offset))
+        {
+            lua_pop(state, 1);
+            throwNativeException(env, "A buffer write must stay inside the buffer");
+            return;
+        }
+        if (!payload.empty())
+            std::memcpy(bytes + offset, payload.data(), payload.size());
+        lua_pop(state, 1);
+    }
+
     /**
      * The thread state a global read or write runs on.
      *
@@ -8104,6 +8220,45 @@ extern "C"
                 return coverageImpl(env, handle, moduleNameUtf8);
             }
         );
+    }
+
+    JNIEXPORT jbyteArray JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferBytes(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jbyteArray>(
+            env,
+            [&]()
+            {
+                return bufferBytesImpl(env, handle, referenceId);
+            }
+        );
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferWrite(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong referenceId,
+        jint offset,
+        jbyteArray source
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            bufferWriteImpl(env, handle, referenceId, offset, source);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
     }
 
     JNIEXPORT jobjectArray JNICALL

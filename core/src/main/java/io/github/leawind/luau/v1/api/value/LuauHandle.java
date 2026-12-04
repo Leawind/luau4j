@@ -17,7 +17,8 @@ import io.github.leawind.luau.v1.api.ScriptInstance;
  * <p>Handles are owned by the thread that owns their instance and are never shared between
  * instances.
  */
-public sealed interface LuauHandle extends LuauValue permits LuauFunction, LuauTableRef {
+public sealed interface LuauHandle extends LuauValue
+    permits LuauBufferRef, LuauFunction, LuauTableRef {
   /**
    * Returns the instance whose VM value this handle names.
    *

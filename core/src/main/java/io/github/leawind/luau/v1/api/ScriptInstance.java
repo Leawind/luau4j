@@ -21,7 +21,9 @@ import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
+import io.github.leawind.luau.v1.api.value.LuauBufferRef;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
+import io.github.leawind.luau.v1.api.value.LuauHandle;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauTableRef;
@@ -728,6 +730,55 @@ public final class ScriptInstance implements AutoCloseable {
     NativeValue result =
         NativeBindings.referenceEntries(nativeHandle, HandleRegistry.referenceOf(table));
     return (LuauTable) NativeValueCodec.fromNativeValue(result, handleRegistry);
+  }
+
+  /**
+   * Copies the bytes a buffer handle names, the upstream {@code lua_tobuffer}.
+   *
+   * <p>Internal to {@link LuauBufferRef#bytes()}.
+   *
+   * @param buffer the buffer handle
+   * @return a copy of the buffer's bytes
+   * @throws IllegalStateException if the handle is unusable or the VM cannot serve the read
+   */
+  public byte[] bufferBytes(LuauBufferRef buffer) {
+    checkOwnerThread();
+    requireHandle(buffer);
+    return NativeBindings.bufferBytes(nativeHandle, HandleRegistry.referenceOf(buffer));
+  }
+
+  /**
+   * Writes bytes into a buffer handle in place.
+   *
+   * <p>Internal to {@link LuauBufferRef#write(int, byte[])}.
+   *
+   * @param buffer the buffer handle
+   * @param offset the byte offset to write at
+   * @param source the bytes to write
+   * @throws IllegalArgumentException if the write would pass the end of the buffer
+   * @throws IllegalStateException if the handle is unusable or the VM cannot serve the write
+   */
+  public void bufferWrite(LuauBufferRef buffer, int offset, byte[] source) {
+    checkOwnerThread();
+    Objects.requireNonNull(source, "source");
+    requireHandle(buffer);
+    NativeBindings.bufferWrite(nativeHandle, HandleRegistry.referenceOf(buffer), offset, source);
+  }
+
+  /** Checks that a handle belongs to this instance and that its VM can serve the call. */
+  private void requireHandle(LuauHandle handle) {
+    Objects.requireNonNull(handle, "handle");
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (!handle.isValid()) {
+      throw new IllegalStateException("The Luau handle is closed or was invalidated by a reset");
+    }
+    if (handle.instance() != this) {
+      throw new IllegalStateException(
+          "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+    handleRegistry.drain();
   }
 
   private void requireTableHandle(LuauTableRef table) {

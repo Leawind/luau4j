@@ -19,8 +19,10 @@ import java.util.List;
  * <p>Arguments follow the value boundary. A plain table arrives as data, which is a copy; a table
  * that carries a metatable and a table that refers to itself arrive as a {@link
  * io.github.leawind.luau.v1.api.value.LuauTableRef} instead, since a copy of either would lose what
- * the script sees. A host function that keeps a table declares it with {@link
- * #keepingTableReferences(HostFunction)}, so that every table it receives arrives as a reference.
+ * the script sees. A buffer arrives as a {@link io.github.leawind.luau.v1.api.value.LuauBufferRef},
+ * so a write through it is what the script reads. A host function that keeps a table declares it
+ * with {@link #keepingTableReferences(HostFunction)}, so that every table it receives arrives as a
+ * reference.
  */
 @FunctionalInterface
 public interface HostFunction extends LuauMember {
