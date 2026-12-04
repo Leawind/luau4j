@@ -707,7 +707,6 @@ class InstanceGlobalsTest {
     HostModule first =
         new HostModule(
             "alpha/api",
-            "1",
             """
             type State = { value: number }
             export type AlphaApi = { get: () -> State }
@@ -717,7 +716,6 @@ class InstanceGlobalsTest {
     HostModule second =
         new HostModule(
             "beta/api",
-            "1",
             """
             type State = { label: string }
             export type BetaApi = { get: () -> State }
@@ -768,7 +766,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "broken/api",
-            "1",
             """
             -- The alias below names a type that does not exist.
             export type Api = Missing
@@ -796,7 +793,6 @@ class InstanceGlobalsTest {
     HostModule host =
         new HostModule(
             "broken/api",
-            "1",
             """
             export type Api = Missing
             return (nil :: any) :: Api
