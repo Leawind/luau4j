@@ -3904,9 +3904,10 @@ std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source, con
         const size_t end = offsetOf(alias->location.end);
         if (end <= begin)
             continue;
+        // An exported alias keeps its marker. The type checker persists only exported bindings
+        // into the global scope, and that is what makes the alias visible to every definition file
+        // the host globals are loaded from; a private alias stays with the file it is inlined into.
         std::string declaration = source.substr(begin, end - begin);
-        if (alias->exported && declaration.compare(0, 6, "export") == 0)
-            declaration.erase(0, 6);
         aliases.push_back({alias->name.value, std::move(declaration), moduleName, alias->location});
     }
     return aliases;
@@ -4001,8 +4002,8 @@ bool declareHostGlobals(
     const size_t errorsBefore = diagnostics.size();
     for (size_t index = 0; index < globalNames.size(); ++index)
     {
-        // The aliases only have to be loaded once: they enter the global scope, where the later
-        // definition files resolve them.
+        // The aliases are loaded once: an exported one enters the global scope, where the later
+        // definition files resolve it.
         std::string definition = index == 0 ? typeAliases : std::string();
         definition += "type __host_global = " + globalTypeExprs[index] + "\n";
         if (isLuauIdentifier(globalNames[index]))

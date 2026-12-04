@@ -604,6 +604,47 @@ class InstanceGlobalsTest {
   }
 
   @Test
+  void everyGlobalTypeSeesTheHostTypeAliases() {
+    HostModule host =
+        new HostModule(
+            "cast/api",
+            "1",
+            """
+            export type Api = { x: number }
+            export type Handle = { y: number }
+            return (nil :: any) :: { get: () -> Api, handle: () -> Handle }
+            """,
+            () ->
+                LuauTable.of(
+                    Map.of(
+                        "get",
+                        (HostFunction)
+                            (context, arguments) ->
+                                List.of(LuauTable.of(Map.of("x", new LuauNumber(1)))),
+                        "handle",
+                        (HostFunction)
+                            (context, arguments) ->
+                                List.of(LuauTable.of(Map.of("y", new LuauNumber(2)))))));
+    Map<String, String> sources =
+        Map.of(
+            "main",
+            """
+            local host = require("cast/api")
+            return {
+                run = function(): number
+                    return api.x + caster.y + host.get().x + host.handle().y
+                end,
+            }
+            """);
+
+    var check =
+        LuauRuntime.typecheck(
+            "main", sources, HostContract.of(Map.of("api", "Api", "caster", "Handle"), host));
+
+    assertTrue(check.successful(), () -> check.diagnostics().toString());
+  }
+
+  @Test
   void anInvalidGlobalTypeFailsTheTypeCheckAtTheDefinitionFile() {
     var check =
         LuauRuntime.typecheck(
