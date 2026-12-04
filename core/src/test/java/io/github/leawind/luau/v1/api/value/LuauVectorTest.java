@@ -137,7 +137,7 @@ class LuauVectorTest {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
       var table = LuauTable.of(Map.of("pos", new LuauVector(1, 2, 3)));
-      var array = new LuauArray(List.of(new LuauVector(1, 2, 3), new LuauVector(4, 5, 6)));
+      var array = LuauTable.sequence(List.of(new LuauVector(1, 2, 3), new LuauVector(4, 5, 6)));
       assertEquals(List.of(table), completedValues(instance.invokeExport("echo", List.of(table))));
       assertEquals(List.of(array), completedValues(instance.invokeExport("echo", List.of(array))));
       assertEquals(

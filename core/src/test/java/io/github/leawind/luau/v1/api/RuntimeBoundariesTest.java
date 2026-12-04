@@ -11,9 +11,7 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
-import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
@@ -129,7 +127,7 @@ class RuntimeBoundariesTest {
   }
 
   @Test
-  void savedArraysKeepTheirShapeAcrossExportCalls() {
+  void savedTablesKeepTheirKeysAcrossExportCalls() {
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -147,22 +145,22 @@ class RuntimeBoundariesTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
-      instance.invokeExport("save", List.of(new LuauArray(List.of())));
+      instance.invokeExport("save", List.of(LuauTable.sequence(List.of())));
       var empty =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("get", List.of()));
-      assertEquals(List.of(new LuauArray(List.of())), empty.values());
+      assertEquals(List.of(LuauTable.sequence(List.of())), empty.values());
 
       instance.reset();
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       instance.invokeExport(
-          "save", List.of(new LuauArray(List.of(LuauNil.INSTANCE, new LuauString("after nil")))));
-      var withHole =
+          "save", List.of(LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(3)))));
+      var saved =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("get", List.of()));
       assertEquals(
-          List.of(new LuauArray(List.of(LuauNil.INSTANCE, new LuauString("after nil")))),
-          withHole.values());
+          List.of(LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(3)))),
+          saved.values());
     }
   }
 
@@ -536,11 +534,11 @@ class RuntimeBoundariesTest {
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       var nested =
-          new LuauArray(
+          LuauTable.sequence(
               List.of(
-                  new LuauArray(List.of(new LuauNumber(1), new LuauNumber(2))),
-                  new LuauArray(List.of()),
-                  LuauTable.of(Map.of("k", new LuauArray(List.of())))));
+                  LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(2))),
+                  LuauTable.sequence(List.of()),
+                  LuauTable.of(Map.of("k", LuauTable.sequence(List.of())))));
       instance.invokeExport("save", List.of(nested));
       var read =
           assertInstanceOf(
@@ -579,15 +577,15 @@ class RuntimeBoundariesTest {
             assertInstanceOf(
                 ExecutionResult.Completed.class, instance.invokeExport("churn", List.of()));
         assertEquals(
-            List.of(new LuauArray(List.of(new LuauNumber(50)))),
+            List.of(LuauTable.sequence(List.of(new LuauNumber(50)))),
             churned.values(),
             "round " + round);
       }
-      instance.invokeExport("keep", List.of(new LuauArray(List.of())));
+      instance.invokeExport("keep", List.of(LuauTable.sequence(List.of())));
       var empty =
           assertInstanceOf(
               ExecutionResult.Completed.class, instance.invokeExport("get", List.of()));
-      assertEquals(List.of(new LuauArray(List.of())), empty.values());
+      assertEquals(List.of(LuauTable.sequence(List.of())), empty.values());
     }
   }
 

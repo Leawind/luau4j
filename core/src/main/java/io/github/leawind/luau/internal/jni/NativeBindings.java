@@ -6,7 +6,6 @@ import io.github.leawind.luau.v1.api.compile.LibraryMemberTypeCallback;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
-import io.github.leawind.luau.v1.api.value.LuauMember;
 
 public final class NativeBindings {
   public static final int EXPECTED_ABI_VERSION = 1;
@@ -82,7 +81,7 @@ public final class NativeBindings {
       byte[][] bytecodes,
       NativeHostRegistry hostRegistry,
       byte[][] globalNamesUtf8,
-      LuauMember[] globalValues,
+      NativeValue[] globalValues,
       long maxMemoryBytes,
       HostCallbacks hostCallbacks,
       int libraryMask,
@@ -92,7 +91,7 @@ public final class NativeBindings {
       HostFunction requireLoader,
       byte[][] libraryExtensionNamesUtf8,
       byte[][] libraryExtensionKeysUtf8,
-      LuauMember[] libraryExtensionValues);
+      NativeValue[] libraryExtensionValues);
 
   public static native NativeExecutionResult executeInstance(
       long handle,
@@ -138,6 +137,15 @@ public final class NativeBindings {
       long handle, long referenceId, NativeValue[] arguments);
 
   public static native void releaseReference(long handle, long referenceId);
+
+  public static native NativeValue referenceGet(long handle, long referenceId, NativeValue key);
+
+  public static native void referenceSet(
+      long handle, long referenceId, NativeValue key, NativeValue value);
+
+  public static native int referenceLength(long handle, long referenceId);
+
+  public static native NativeValue referenceEntries(long handle, long referenceId);
 
   public static native int setBreakpoint(
       long handle, byte[] moduleNameUtf8, int line, boolean enabled);

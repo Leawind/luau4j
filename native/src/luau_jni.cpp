@@ -48,7 +48,6 @@ constexpr int VALUE_BOOLEAN = 1;
 constexpr int VALUE_NUMBER = 2;
 constexpr int VALUE_STRING = 3;
 constexpr int VALUE_BUFFER = 4;
-constexpr int VALUE_ARRAY = 5;
 constexpr int VALUE_TABLE = 6;
 constexpr int VALUE_VECTOR = 7;
 constexpr int VALUE_HOST_FUNCTION = 8;
@@ -252,7 +251,6 @@ void debuggerStep(lua_State* state, lua_Debug* debug);
 void stepDebugger(lua_State* state, NativeScriptInstance& instance);
 void debuggerInterrupt(lua_State* state, lua_Debug* debug);
 bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::string_view moduleName);
-bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error);
 bool applyLibraryExtensions(
     NativeScriptInstance& instance,
     JNIEnv* env,
@@ -260,9 +258,7 @@ bool applyLibraryExtensions(
     jobjectArray memberNamesUtf8,
     jobjectArray values
 );
-bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject table, std::string& error);
 bool pushHostFunction(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject function);
-bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject metatable, std::string& error);
 int invokeHostFunction(lua_State* state);
 void reportAndClearJavaException(JNIEnv* env);
 
@@ -361,7 +357,6 @@ struct NativeScriptInstance
     std::unordered_map<std::string, int> moduleClosureRefs;
     std::unordered_set<std::string> loadingModules;
     std::unordered_map<std::string, std::unordered_set<int>> breakpoints;
-    int arrayMetadataRef = -1;
     // The tables the host handed to this VM, so the runtime recognizes them by where they came from
     // instead of by their readonly flag. Weak keys keep the record for saved host tables without
     // retaining collected ones.
@@ -448,22 +443,16 @@ struct NativeScriptInstance
             return;
         debugState.mainState = globalState.get();
 
-        // Java arrays are Lua tables, so their distinction from ordinary tables has to live beside
-        // the VM. Weak keys keep the metadata for saved arrays without retaining collected tables.
-        lua_newtable(globalState.get());
-        lua_newtable(globalState.get());
-        lua_pushliteral(globalState.get(), "__mode");
-        lua_pushliteral(globalState.get(), "k");
-        lua_rawset(globalState.get(), -3);
-        lua_setmetatable(globalState.get(), -2);
-        arrayMetadataRef = lua_ref(globalState.get(), -1);
-        lua_pop(globalState.get(), 1);
 
         createHostTableMark(globalState.get());
         hostTableMarkRef = lua_ref(globalState.get(), -1);
         lua_pop(globalState.get(), 1);
 
         openSelectedLibraries(globalState.get(), libraryMask);
+        // The instance is reachable from the state before anything is pushed into it, so a value
+        // that needs the VM (a table, a host function) can be pushed by the same code the rest of
+        // the boundary uses.
+        lua_setthreaddata(globalState.get(), this);
         if (!applyLibraryExtensions(*this, env, extensionLibraryNamesUtf8, extensionKeysUtf8, extensionValues))
             return;
         if (requireGlobal)
@@ -481,7 +470,6 @@ struct NativeScriptInstance
                 lua_pushcclosurek(globalState.get(), requireSourceModule, "require", 0, continueSourceModule);
             lua_setglobal(globalState.get(), "require");
         }
-        lua_setthreaddata(globalState.get(), this);
 
         // Host globals are pushed before the sandbox freezes the global table, so a script reads them
         // from a table it cannot modify; writing the same name only shadows it in its own thread.
@@ -636,30 +624,6 @@ struct NativeScriptInstance
         references.clear();
     }
 
-    void rememberArray(lua_State* owner, int index, size_t length)
-    {
-        if (arrayMetadataRef == LUA_REFNIL)
-            return;
-        lua_getref(owner, arrayMetadataRef);
-        lua_pushvalue(owner, index);
-        lua_pushnumber(owner, static_cast<double>(length));
-        lua_rawset(owner, -3);
-        lua_pop(owner, 1);
-    }
-
-    std::optional<size_t> arrayLength(lua_State* owner, int index) const
-    {
-        if (arrayMetadataRef == LUA_REFNIL)
-            return std::nullopt;
-        lua_getref(owner, arrayMetadataRef);
-        lua_pushvalue(owner, index);
-        lua_rawget(owner, -2);
-        std::optional<size_t> result;
-        if (lua_isnumber(owner, -1))
-            result = static_cast<size_t>(lua_tonumber(owner, -1));
-        lua_pop(owner, 2);
-        return result;
-    }
 
     ~NativeScriptInstance()
     {
@@ -882,6 +846,7 @@ struct JniSymbols
     jmethodID nativeValueConstructor = nullptr;
     jmethodID nativeValueKind = nullptr;
     jmethodID nativeValueReference = nullptr;
+    jmethodID nativeValueIdentity = nullptr;
     jmethodID nativeValueBoolean = nullptr;
     jmethodID nativeValueNumber = nullptr;
     jmethodID nativeValueX = nullptr;
@@ -925,29 +890,9 @@ struct JniSymbols
     jclass hostCallResult = nullptr;
     jmethodID hostCallResultConstructor = nullptr;
 
-    jclass luauTable = nullptr;
-    jmethodID luauTableValues = nullptr;
-    jmethodID luauTableMetatable = nullptr;
-
-    jclass luauNil = nullptr;
-    jclass luauBoolean = nullptr;
-    jmethodID luauBooleanValue = nullptr;
-    jclass luauNumber = nullptr;
-    jmethodID luauNumberValue = nullptr;
-    jclass luauVector = nullptr;
-    jmethodID luauVectorX = nullptr;
-    jmethodID luauVectorY = nullptr;
-    jmethodID luauVectorZ = nullptr;
-    jclass luauString = nullptr;
-    jmethodID luauStringValue = nullptr;
-    jclass luauBuffer = nullptr;
-    jmethodID luauBufferValue = nullptr;
-    jclass luauArray = nullptr;
-    jmethodID luauArrayValues = nullptr;
-    jclass list = nullptr;
-    jmethodID listIterator = nullptr;
 
     jclass hostFunction = nullptr;
+    jmethodID hostFunctionKeepsTableReferences = nullptr;
 
     jclass compileConstant = nullptr;
     jmethodID compileConstantConstructor = nullptr;
@@ -1056,15 +1001,6 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
         &symbols.compilationDiagnostic,
         &symbols.hostRegistry,
         &symbols.hostCallResult,
-        &symbols.luauTable,
-        &symbols.luauNil,
-        &symbols.luauBoolean,
-        &symbols.luauNumber,
-        &symbols.luauVector,
-        &symbols.luauString,
-        &symbols.luauBuffer,
-        &symbols.luauArray,
-        &symbols.list,
         &symbols.hostFunction,
         &symbols.compileConstant,
         &symbols.libraryMemberTypeCallback,
@@ -1107,7 +1043,8 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     const JniMethod nativeValueMethods[] = {
         {
             "<init>",
-            "(IZDFFFJ[B[Lio/github/leawind/luau/internal/jni/NativeValue;[[B)V",
+            "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "[Lio/github/leawind/luau/internal/jni/NativeValue;)V",
             &symbols.nativeValueConstructor,
         },
         {"kind", "()I", &symbols.nativeValueKind},
@@ -1123,10 +1060,15 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "()[Lio/github/leawind/luau/internal/jni/NativeValue;",
             &symbols.nativeValueElements,
         },
-        {"keysUtf8", "()[[B", &symbols.nativeValueKeys},
+        {
+            "keys",
+            "()[Lio/github/leawind/luau/internal/jni/NativeValue;",
+            &symbols.nativeValueKeys,
+        },
+        {"identity", "()I", &symbols.nativeValueIdentity},
         {
             "metatable",
-            "()Lio/github/leawind/luau/v1/api/value/LuauTable;",
+            "()Lio/github/leawind/luau/internal/jni/NativeValue;",
             &symbols.nativeValueMetatable,
         },
         {
@@ -1235,7 +1177,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     const JniMethod hostRegistryMethods[] = {
         {
             "exports",
-            "([B)Lio/github/leawind/luau/v1/api/value/LuauTable;",
+            "([B)Lio/github/leawind/luau/internal/jni/NativeValue;",
             &symbols.hostRegistryExports,
         },
         {
@@ -1277,87 +1219,11 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.hostCallResult, hostCallResultMethods))
         return false;
 
-    symbols.luauTable = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauTable");
-    if (symbols.luauTable == nullptr)
-        return false;
-    const JniMethod luauTableMethods[] = {
-        {"values", "()Ljava/util/Map;", &symbols.luauTableValues},
-        {"metatable", "()Ljava/util/Optional;", &symbols.luauTableMetatable},
-    };
-    if (!resolveMethods(env, symbols.luauTable, luauTableMethods))
-        return false;
-
-    symbols.luauNil = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauNil");
-    if (symbols.luauNil == nullptr)
-        return false;
-
-    symbols.luauBoolean = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauBoolean");
-    if (symbols.luauBoolean == nullptr)
-        return false;
-    const JniMethod luauBooleanMethods[] = {
-        {"value", "()Z", &symbols.luauBooleanValue},
-    };
-    if (!resolveMethods(env, symbols.luauBoolean, luauBooleanMethods))
-        return false;
-
-    symbols.luauNumber = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauNumber");
-    if (symbols.luauNumber == nullptr)
-        return false;
-    const JniMethod luauNumberMethods[] = {
-        {"value", "()D", &symbols.luauNumberValue},
-    };
-    if (!resolveMethods(env, symbols.luauNumber, luauNumberMethods))
-        return false;
-
-    symbols.luauVector = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauVector");
-    if (symbols.luauVector == nullptr)
-        return false;
-    const JniMethod luauVectorMethods[] = {
-        {"x", "()F", &symbols.luauVectorX},
-        {"y", "()F", &symbols.luauVectorY},
-        {"z", "()F", &symbols.luauVectorZ},
-    };
-    if (!resolveMethods(env, symbols.luauVector, luauVectorMethods))
-        return false;
-
-    symbols.luauString = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauString");
-    if (symbols.luauString == nullptr)
-        return false;
-    const JniMethod luauStringMethods[] = {
-        {"value", "()Ljava/lang/String;", &symbols.luauStringValue},
-    };
-    if (!resolveMethods(env, symbols.luauString, luauStringMethods))
-        return false;
-
-    symbols.luauBuffer = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauBuffer");
-    if (symbols.luauBuffer == nullptr)
-        return false;
-    const JniMethod luauBufferMethods[] = {
-        {"value", "()[B", &symbols.luauBufferValue},
-    };
-    if (!resolveMethods(env, symbols.luauBuffer, luauBufferMethods))
-        return false;
-
-    symbols.luauArray = resolveClass(env, "io/github/leawind/luau/v1/api/value/LuauArray");
-    if (symbols.luauArray == nullptr)
-        return false;
-    const JniMethod luauArrayMethods[] = {
-        {"values", "()Ljava/util/List;", &symbols.luauArrayValues},
-    };
-    if (!resolveMethods(env, symbols.luauArray, luauArrayMethods))
-        return false;
-
-    symbols.list = resolveClass(env, "java/util/List");
-    if (symbols.list == nullptr)
-        return false;
-    const JniMethod listMethods[] = {
-        {"iterator", "()Ljava/util/Iterator;", &symbols.listIterator},
-    };
-    if (!resolveMethods(env, symbols.list, listMethods))
-        return false;
-
     symbols.hostFunction = resolveClass(env, "io/github/leawind/luau/v1/api/host/HostFunction");
     if (symbols.hostFunction == nullptr)
+        return false;
+    symbols.hostFunctionKeepsTableReferences = env->GetMethodID(symbols.hostFunction, "keepsTableReferences", "()Z");
+    if (symbols.hostFunctionKeepsTableReferences == nullptr)
         return false;
 
     symbols.compileConstant = resolveClass(env, "io/github/leawind/luau/v1/api/compile/CompileConstant");
@@ -2164,8 +2030,9 @@ jobject newNativeValue(
     jfloat z = 0.0f,
     std::optional<std::string_view> bytes = std::nullopt,
     jobjectArray elements = nullptr,
-    jobjectArray keysUtf8 = nullptr,
-    jlong reference = 0
+    jobjectArray keys = nullptr,
+    jlong reference = 0,
+    jint identity = 0
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -2190,9 +2057,10 @@ jobject newNativeValue(
         static_cast<jfloat>(y),
         static_cast<jfloat>(z),
         reference,
+        identity,
         byteValue,
         elements,
-        keysUtf8
+        keys
     );
     if (byteValue != nullptr)
         env->DeleteLocalRef(byteValue);
@@ -2212,8 +2080,34 @@ struct ValueCodecContext
     size_t bufferBytes = 0;
     size_t totalBytes = 0;
     bool limitExceeded = false;
-    bool hostArguments = false;
     bool allowReferences = true;
+    // Set while the values of one host call are decoded: a table the host pushed reaches the host
+    // again as the data it holds.
+    bool hostArguments = false;
+    // A data copy keeps the entries of a table that carries a metatable; only the debugger and the
+    // data view of a table handle ask for one.
+    bool forceDataTables = false;
+    // A host function that keeps the tables it receives declares it, so every table it is given
+    // crosses as a reference instead of a copy.
+    bool forceTableReferences = false;
+    // One reference per table of this conversion, so a table that appears twice is one handle.
+    std::unordered_map<const void*, int64_t> tableReferences;
+    // The VM a push is filling, and the tables already pushed into it by identity.
+    lua_State* pushOwner = nullptr;
+    std::unordered_map<int, int> pushedTables;
+
+    ValueCodecContext() = default;
+    ValueCodecContext(const ValueCodecContext&) = delete;
+    ValueCodecContext& operator=(const ValueCodecContext&) = delete;
+
+    ~ValueCodecContext()
+    {
+        if (pushOwner != nullptr)
+        {
+            for (const auto& entry : pushedTables)
+                lua_unref(pushOwner, entry.second);
+        }
+    }
     std::string error;
     std::unordered_set<const void*> activeTables;
 
@@ -2284,22 +2178,70 @@ struct ActiveTableGuard
 
 jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth);
 
+jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth);
+
+/**
+ * Hands the table itself over as a handle.
+ *
+ * <p>A host table, a table that carries a metatable and a table already being converted (a cycle) are
+ * reference values: copying them would lose the identity the script sees, and a copy of a cycle is
+ * not representable at all. One conversion keeps one reference per table, so a table that appears
+ * twice arrives as two handles to the same value.
+ */
+jobject convertTableReference(JNIEnv* env, lua_State* state, int tableIndex, ValueCodecContext& context)
+{
+    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    if (instance == nullptr)
+    {
+        context.fail("Luau table references need a script instance");
+        return nullptr;
+    }
+
+    const void* pointer = lua_topointer(state, tableIndex);
+    const auto existing = context.tableReferences.find(pointer);
+    if (existing != context.tableReferences.end())
+        return newNativeReference(env, VALUE_TABLE_REFERENCE, existing->second);
+
+    const int64_t reference = instance->retainReference(state, tableIndex);
+    if (reference == 0)
+    {
+        context.fail("Failed to retain a Luau table");
+        return nullptr;
+    }
+    context.tableReferences.emplace(pointer, reference);
+    return newNativeReference(env, VALUE_TABLE_REFERENCE, reference);
+}
+
 jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext& context, size_t depth)
 {
     const int tableIndex = lua_absindex(state, index);
-    auto* tableInstance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    if (lua_getmetatable(state, tableIndex))
-    {
+    const bool hasMetatable = lua_getmetatable(state, tableIndex) != 0;
+    if (hasMetatable)
         lua_pop(state, 1);
-        // A host table reaches a host call as the data it holds, because the host owns what is in
-        // it; a script table keeps its metatable on the Luau side. Where a table came from is
-        // recorded when the host pushes it, not read from its readonly flag, which a host may turn
-        // off.
-        if (!context.hostArguments || tableInstance == nullptr || !tableInstance->isHostTable(state, tableIndex))
+    const bool active = context.activeTables.count(lua_topointer(state, tableIndex)) != 0;
+    // A host table reaches a host call as the data it holds, because the host owns what is in it; a
+    // script table keeps its metatable on the Luau side. Where a table came from is recorded when
+    // the host pushes it, not read from its readonly flag, which a host may turn off.
+    auto* tableInstance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
+    const bool hostTable = hasMetatable && context.hostArguments && tableInstance != nullptr && tableInstance->isHostTable(state, tableIndex);
+    if (!hostTable && (hasMetatable || active || context.forceTableReferences))
+    {
+        if (context.allowReferences && !context.forceDataTables)
+            return convertTableReference(env, state, tableIndex, context);
+        if (!context.allowReferences)
         {
-            context.fail("Luau tables with metatables cannot cross the value boundary");
+            context.fail(
+                active ? "Cyclic Luau tables cannot cross a one-shot execution boundary"
+                       : "Luau tables with metatables cannot cross a one-shot execution boundary"
+            );
             return nullptr;
         }
+        if (active || context.forceTableReferences)
+        {
+            context.fail("Cyclic Luau tables cannot cross a one-shot execution boundary");
+            return nullptr;
+        }
+        // A forced data copy of a table that carries a metatable copies the entries only.
     }
 
     const void* tablePointer = lua_topointer(state, tableIndex);
@@ -2310,161 +2252,92 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     }
     ActiveTableGuard activeGuard{context, tablePointer};
 
-    size_t entryCount = 0;
-    size_t largestArrayIndex = 0;
-    bool hasArrayKeys = false;
-    bool hasStringKeys = false;
-    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    const auto knownArray = instance == nullptr ? std::nullopt : instance->arrayLength(state, tableIndex);
-    lua_pushnil(state);
-    while (lua_next(state, tableIndex) != 0)
-    {
-        ++entryCount;
-        const int keyType = lua_type(state, -2);
-        if (keyType == LUA_TNUMBER)
-        {
-            const double number = lua_tonumber(state, -2);
-            if (!std::isfinite(number) || number < 1 || std::floor(number) != number || number > static_cast<double>(std::numeric_limits<int>::max()))
-            {
-                lua_pop(state, 2);
-                context.fail("Luau array keys must be consecutive positive integers");
-                return nullptr;
-            }
-            hasArrayKeys = true;
-            largestArrayIndex = std::max(largestArrayIndex, static_cast<size_t>(number));
-        }
-        else if (keyType == LUA_TSTRING)
-        {
-            hasStringKeys = true;
-        }
-        else
-        {
-            const std::string keyTypeName = lua_typename(state, keyType);
-            lua_pop(state, 2);
-            context.fail("Unsupported Luau table key type: " + keyTypeName);
-            return nullptr;
-        }
-
-        if (entryCount > VALUE_MAX_NODES)
-        {
-            lua_pop(state, 2);
-            context.fail("Luau value exceeds maximum node count " + std::to_string(VALUE_MAX_NODES), true);
-            return nullptr;
-        }
-        lua_pop(state, 1);
-    }
-
-    if (hasStringKeys && (hasArrayKeys || knownArray.has_value()))
-    {
-        context.fail("Mixed Luau array and string table keys are not supported");
-        return nullptr;
-    }
-    if (!knownArray.has_value() && hasArrayKeys && largestArrayIndex != entryCount)
-    {
-        context.fail("Sparse Luau arrays cannot cross the value boundary");
-        return nullptr;
-    }
-    const bool isArray = hasArrayKeys || knownArray.has_value();
-    const size_t arrayLength = knownArray.has_value() ? std::max(*knownArray, largestArrayIndex) : entryCount;
-    if (arrayLength > VALUE_MAX_NODES)
-    {
-        context.fail("Luau value exceeds maximum node count " + std::to_string(VALUE_MAX_NODES), true);
-        return nullptr;
-    }
-
     const JniSymbols* symbols = jniSymbols(env);
     if (symbols == nullptr)
         return nullptr;
-    jobjectArray elements = env->NewObjectArray(static_cast<jsize>(isArray ? arrayLength : entryCount), symbols->nativeValue, nullptr);
-    if (elements == nullptr)
-        return nullptr;
 
-    if (isArray)
-    {
-        for (size_t arrayIndex = 1; arrayIndex <= arrayLength; ++arrayIndex)
-        {
-            lua_rawgeti(state, tableIndex, static_cast<int>(arrayIndex));
-            jobject value = convertValue(env, state, -1, context, depth + 1);
-            lua_pop(state, 1);
-            if (value == nullptr)
-            {
-                env->DeleteLocalRef(elements);
-                return nullptr;
-            }
-            env->SetObjectArrayElement(elements, static_cast<jsize>(arrayIndex - 1), value);
-            env->DeleteLocalRef(value);
-            if (env->ExceptionCheck())
-            {
-                env->DeleteLocalRef(elements);
-                return nullptr;
-            }
-        }
-        jobject result = newNativeValue(env, VALUE_ARRAY, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elements);
-        env->DeleteLocalRef(elements);
-        return result;
-    }
-
-    jobjectArray keysUtf8 = env->NewObjectArray(static_cast<jsize>(entryCount), symbols->byteArray, nullptr);
-    if (keysUtf8 == nullptr)
-    {
-        env->DeleteLocalRef(elements);
-        return nullptr;
-    }
-
-    size_t outputIndex = 0;
+    std::vector<jobject> keys;
+    std::vector<jobject> elements;
     lua_pushnil(state);
     while (lua_next(state, tableIndex) != 0)
     {
-        size_t keyLength = 0;
-        const char* key = lua_tolstring(state, -2, &keyLength);
-        const std::string_view keyView(key, keyLength);
-        if (!isValidUtf8(keyView))
+        if (keys.size() >= VALUE_MAX_NODES)
         {
             lua_pop(state, 2);
-            env->DeleteLocalRef(keysUtf8);
-            env->DeleteLocalRef(elements);
-            context.fail("Luau table keys must contain valid UTF-8");
-            return nullptr;
+            context.fail("Luau value exceeds maximum node count " + std::to_string(VALUE_MAX_NODES), true);
+            break;
         }
-        if (!context.addStringBytes(keyLength))
+        jobject key = convertValue(env, state, -2, context, depth + 1);
+        if (key == nullptr)
         {
             lua_pop(state, 2);
-            env->DeleteLocalRef(keysUtf8);
-            env->DeleteLocalRef(elements);
-            return nullptr;
+            break;
         }
-
-        jbyteArray keyBytes = newByteArray(env, keyView);
-        jobject value = convertValue(env, state, -1, context, depth + 1);
-        if (keyBytes == nullptr || value == nullptr)
+        jobject element = convertValue(env, state, -1, context, depth + 1);
+        if (element == nullptr)
         {
+            env->DeleteLocalRef(key);
             lua_pop(state, 2);
-            if (keyBytes != nullptr)
-                env->DeleteLocalRef(keyBytes);
-            if (value != nullptr)
-                env->DeleteLocalRef(value);
-            env->DeleteLocalRef(keysUtf8);
-            env->DeleteLocalRef(elements);
-            return nullptr;
+            break;
         }
-        env->SetObjectArrayElement(keysUtf8, static_cast<jsize>(outputIndex), keyBytes);
-        env->SetObjectArrayElement(elements, static_cast<jsize>(outputIndex), value);
-        env->DeleteLocalRef(keyBytes);
-        env->DeleteLocalRef(value);
-        if (env->ExceptionCheck())
-        {
-            lua_pop(state, 2);
-            env->DeleteLocalRef(keysUtf8);
-            env->DeleteLocalRef(elements);
-            return nullptr;
-        }
-        ++outputIndex;
+        keys.push_back(key);
+        elements.push_back(element);
         lua_pop(state, 1);
+        if (env->ExceptionCheck())
+            break;
     }
 
-    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elements, keysUtf8);
-    env->DeleteLocalRef(keysUtf8);
-    env->DeleteLocalRef(elements);
+    if (keys.size() != elements.size() || (!context.error.empty() && keys.empty() && elements.empty()))
+    {
+        for (jobject key : keys)
+            env->DeleteLocalRef(key);
+        for (jobject element : elements)
+            env->DeleteLocalRef(element);
+        return nullptr;
+    }
+    if (!context.error.empty())
+    {
+        for (jobject key : keys)
+            env->DeleteLocalRef(key);
+        for (jobject element : elements)
+            env->DeleteLocalRef(element);
+        return nullptr;
+    }
+
+    const jsize count = static_cast<jsize>(keys.size());
+    jobjectArray keyArray = env->NewObjectArray(count, symbols->nativeValue, nullptr);
+    jobjectArray elementArray = keyArray == nullptr ? nullptr : env->NewObjectArray(count, symbols->nativeValue, nullptr);
+    if (keyArray == nullptr || elementArray == nullptr)
+    {
+        if (keyArray != nullptr)
+            env->DeleteLocalRef(keyArray);
+        if (elementArray != nullptr)
+            env->DeleteLocalRef(elementArray);
+        for (jobject key : keys)
+            env->DeleteLocalRef(key);
+        for (jobject element : elements)
+            env->DeleteLocalRef(element);
+        return nullptr;
+    }
+    for (jsize position = 0; position < count; ++position)
+    {
+        env->SetObjectArrayElement(keyArray, position, keys[static_cast<size_t>(position)]);
+        env->SetObjectArrayElement(elementArray, position, elements[static_cast<size_t>(position)]);
+    }
+    for (jobject key : keys)
+        env->DeleteLocalRef(key);
+    for (jobject element : elements)
+        env->DeleteLocalRef(element);
+    if (env->ExceptionCheck())
+    {
+        env->DeleteLocalRef(keyArray);
+        env->DeleteLocalRef(elementArray);
+        return nullptr;
+    }
+
+    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elementArray, keyArray);
+    env->DeleteLocalRef(keyArray);
+    env->DeleteLocalRef(elementArray);
     return result;
 }
 
@@ -2653,108 +2526,81 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
             return context.fail("A Luau handle does not belong to this script instance");
         return true;
     }
-    case VALUE_ARRAY:
-    {
-        auto elements = static_cast<jobjectArray>(env->CallObjectMethod(value, elementsMethod));
-        if (env->ExceptionCheck() || elements == nullptr)
-            return false;
-        const jsize count = env->GetArrayLength(elements);
-        lua_createtable(state, count, 0);
-        const int tableIndex = lua_absindex(state, -1);
-        auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-        if (instance != nullptr)
-        {
-            instance->rememberArray(state, tableIndex, static_cast<size_t>(count));
-            instance->rememberHostTable(state, tableIndex);
-        }
-        for (jsize index = 0; index < count; ++index)
-        {
-            jobject element = env->GetObjectArrayElement(elements, index);
-            if (element == nullptr || !pushNativeValue(env, state, element, context, depth + 1))
-            {
-                if (element != nullptr)
-                    env->DeleteLocalRef(element);
-                env->DeleteLocalRef(elements);
-                return false;
-            }
-            env->DeleteLocalRef(element);
-            lua_rawseti(state, tableIndex, index + 1);
-        }
-        env->DeleteLocalRef(elements);
-        return true;
-    }
     case VALUE_TABLE:
     {
         auto elements = static_cast<jobjectArray>(env->CallObjectMethod(value, elementsMethod));
-        auto keysUtf8 = static_cast<jobjectArray>(env->CallObjectMethod(value, keysMethod));
-        if (env->ExceptionCheck() || elements == nullptr || keysUtf8 == nullptr)
+        auto keys = static_cast<jobjectArray>(env->CallObjectMethod(value, keysMethod));
+        if (env->ExceptionCheck() || elements == nullptr || keys == nullptr)
         {
             if (elements != nullptr)
                 env->DeleteLocalRef(elements);
-            if (keysUtf8 != nullptr)
-                env->DeleteLocalRef(keysUtf8);
+            if (keys != nullptr)
+                env->DeleteLocalRef(keys);
             return false;
         }
         const jsize count = env->GetArrayLength(elements);
-        if (env->GetArrayLength(keysUtf8) != count)
+        if (env->GetArrayLength(keys) != count)
         {
-            env->DeleteLocalRef(keysUtf8);
+            env->DeleteLocalRef(keys);
             env->DeleteLocalRef(elements);
             return context.fail("Native table key/value length mismatch");
         }
 
+        // The same host value reaches the VM as the same table, so two occurrences of one host table
+        // are one Luau table and rawequal holds between them.
+        const jint identity = env->CallIntMethod(value, symbols->nativeValueIdentity);
+        if (env->ExceptionCheck())
+        {
+            env->DeleteLocalRef(keys);
+            env->DeleteLocalRef(elements);
+            return false;
+        }
+        if (identity > 0 && context.pushOwner != nullptr)
+        {
+            const auto pushed = context.pushedTables.find(identity);
+            if (pushed != context.pushedTables.end())
+            {
+                env->DeleteLocalRef(keys);
+                env->DeleteLocalRef(elements);
+                lua_getref(state, pushed->second);
+                return true;
+            }
+        }
+
         lua_createtable(state, 0, count);
         const int tableIndex = lua_absindex(state, -1);
-        std::unordered_set<std::string> keys;
+        auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
         for (jsize index = 0; index < count; ++index)
         {
-            auto keyBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(keysUtf8, index));
+            jobject key = env->GetObjectArrayElement(keys, index);
             jobject element = env->GetObjectArrayElement(elements, index);
-            if (keyBytes == nullptr || element == nullptr)
+            if (key == nullptr || element == nullptr || !pushNativeValue(env, state, key, context, depth + 1))
             {
-                if (keyBytes != nullptr)
-                    env->DeleteLocalRef(keyBytes);
+                if (key != nullptr)
+                    env->DeleteLocalRef(key);
                 if (element != nullptr)
                     env->DeleteLocalRef(element);
-                env->DeleteLocalRef(keysUtf8);
+                env->DeleteLocalRef(keys);
                 env->DeleteLocalRef(elements);
                 return false;
             }
-            const std::string key = getUtf8Bytes(env, keyBytes);
-            env->DeleteLocalRef(keyBytes);
-            if (env->ExceptionCheck() || !isValidUtf8(key) || !context.addStringBytes(key.size()))
-            {
-                if (!env->ExceptionCheck() && context.error.empty())
-                    context.fail("Native table keys must contain valid UTF-8");
-                env->DeleteLocalRef(element);
-                env->DeleteLocalRef(keysUtf8);
-                env->DeleteLocalRef(elements);
-                return false;
-            }
-            if (!keys.insert(key).second)
-            {
-                env->DeleteLocalRef(element);
-                env->DeleteLocalRef(keysUtf8);
-                env->DeleteLocalRef(elements);
-                return context.fail("Duplicate native table key");
-            }
-
-            lua_pushlstring(state, key.data(), key.size());
             if (!pushNativeValue(env, state, element, context, depth + 1))
             {
+                env->DeleteLocalRef(key);
                 env->DeleteLocalRef(element);
-                env->DeleteLocalRef(keysUtf8);
+                env->DeleteLocalRef(keys);
                 env->DeleteLocalRef(elements);
                 return false;
             }
+            env->DeleteLocalRef(key);
             env->DeleteLocalRef(element);
+            // The entries are the table's own storage, so they are written without metamethods.
             lua_rawset(state, tableIndex);
         }
-        env->DeleteLocalRef(keysUtf8);
+        env->DeleteLocalRef(keys);
         env->DeleteLocalRef(elements);
 
-        auto* tableInstance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-        if (tableInstance == nullptr)
+        if (instance == nullptr)
             return context.fail("Luau host call context is unavailable");
         auto metatable = static_cast<jobject>(env->CallObjectMethod(value, symbols->nativeValueMetatable));
         if (env->ExceptionCheck())
@@ -2764,16 +2610,33 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
         }
         if (metatable != nullptr)
         {
-            std::string error;
-            const bool pushed = pushSharedMetatable(state, tableInstance, env, metatable, error);
+            if (!pushNativeValue(env, state, metatable, context, depth + 1))
+            {
+                env->DeleteLocalRef(metatable);
+                return false;
+            }
             env->DeleteLocalRef(metatable);
-            if (!pushed)
-                return context.fail(error.empty() ? "Host table metatable could not be pushed" : error);
             lua_setmetatable(state, tableIndex);
         }
-        tableInstance->rememberHostTable(state, tableIndex);
-        if (tableInstance->hostTablesReadonly)
+        // A host table is remembered by where it came from, so a host call can tell it from a
+        // script table, and the configured policy decides whether the script may write to it.
+        instance->rememberHostTable(state, tableIndex);
+        if (instance->hostTablesReadonly)
             lua_setreadonly(state, tableIndex, true);
+
+        if (identity > 0)
+        {
+            if (context.pushOwner == nullptr)
+                context.pushOwner = state;
+            if (context.pushOwner == state)
+            {
+                lua_pushvalue(state, tableIndex);
+                const int reference = lua_ref(state, -1);
+                lua_pop(state, 1);
+                if (reference > 0)
+                    context.pushedTables.emplace(identity, reference);
+            }
+        }
         return true;
     }
     default:
@@ -2800,10 +2663,8 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
         return false;
     }
 
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr)
-        return false;
-
+    // One transfer for the whole set, so a value two globals share is one Luau table.
+    ValueCodecContext valueContext;
     for (jsize index = 0; index < count; ++index)
     {
         auto nameBytes = static_cast<jbyteArray>(env->GetObjectArrayElement(globalNamesUtf8, index));
@@ -2831,22 +2692,12 @@ bool NativeScriptInstance::pushGlobals(JNIEnv* env, jobjectArray globalNamesUtf8
             return false;
         }
 
-        // A host table carries its function members as closures and shares its metatable with every
-        // other table that carries it. A bare host function becomes one closure of its own. Data
-        // values take the direct path.
-        std::string error;
-        bool pushed = false;
-        if (env->IsInstanceOf(value, symbols->hostFunction))
-            pushed = pushHostFunction(globalState.get(), this, env, value);
-        else if (env->IsInstanceOf(value, symbols->luauTable))
-            pushed = pushHostTable(globalState.get(), this, env, value, error);
-        else
-            pushed = pushHostValue(globalState.get(), this, env, value, error);
+        const bool pushed = pushNativeValue(env, globalState.get(), value, valueContext, 0);
         env->DeleteLocalRef(value);
         if (!pushed)
         {
             if (!env->ExceptionCheck())
-                creationError = error.empty() ? "Failed to push a Luau global into the VM" : error;
+                creationError = valueContext.error.empty() ? "Failed to push a Luau global into the VM" : valueContext.error;
             return false;
         }
         lua_setglobal(globalState.get(), name.c_str());
@@ -2940,366 +2791,19 @@ bool pushHostModule(lua_State* state, NativeScriptInstance* instance, std::strin
     if (exports == nullptr)
         return false;
 
-    std::string error;
-    const bool pushed = pushHostTable(state, instance, env, exports, error);
+    ValueCodecContext context;
+    const bool pushed = pushNativeValue(env, state, exports, context, 0);
     env->DeleteLocalRef(exports);
+    if (env->ExceptionCheck())
+    {
+        reportAndClearJavaException(env);
+        luaL_error(state, "%s", "Host module table could not be pushed internally");
+    }
     if (!pushed)
-        luaL_error(state, "%s", error.empty() ? "Host module table could not be pushed" : error.c_str());
+        luaL_error(state, "%s", context.error.empty() ? "Host module table could not be pushed" : context.error.c_str());
     return true;
 }
 
-jint identityHashCode(JNIEnv* env, jobject value)
-{
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr || value == nullptr)
-        return 0;
-    const jint result = env->CallStaticIntMethod(symbols->system, symbols->systemIdentityHashCode, value);
-    if (env->ExceptionCheck())
-    {
-        reportAndClearJavaException(env);
-        return 0;
-    }
-    return result;
-}
-
-std::string getJavaUtf8Bytes(JNIEnv* env, jstring value)
-{
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr || value == nullptr)
-        return {};
-    auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value, symbols->stringGetBytes, symbols->utf8Charset));
-    if (env->ExceptionCheck() || bytes == nullptr)
-        return {};
-    const std::string result = getUtf8Bytes(env, bytes);
-    env->DeleteLocalRef(bytes);
-    return result;
-}
-
-bool pushHostValue(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject value, std::string& error)
-{
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr)
-    {
-        error = "Java host value bindings are unavailable";
-        return false;
-    }
-
-    if (env->IsInstanceOf(value, symbols->luauNil))
-    {
-        lua_pushnil(state);
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauBoolean))
-    {
-        const jboolean booleanValue = env->CallBooleanMethod(value, symbols->luauBooleanValue);
-        if (env->ExceptionCheck())
-        {
-            reportAndClearJavaException(env);
-            error = "Host boolean value is unavailable";
-            return false;
-        }
-        lua_pushboolean(state, booleanValue);
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauNumber))
-    {
-        const jdouble numberValue = env->CallDoubleMethod(value, symbols->luauNumberValue);
-        if (env->ExceptionCheck())
-        {
-            reportAndClearJavaException(env);
-            error = "Host number value is unavailable";
-            return false;
-        }
-        lua_pushnumber(state, numberValue);
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauVector))
-    {
-        const jfloat componentX = env->CallFloatMethod(value, symbols->luauVectorX);
-        const jfloat componentY = env->CallFloatMethod(value, symbols->luauVectorY);
-        const jfloat componentZ = env->CallFloatMethod(value, symbols->luauVectorZ);
-        if (env->ExceptionCheck())
-        {
-            reportAndClearJavaException(env);
-            error = "Host vector value is unavailable";
-            return false;
-        }
-        lua_pushvector(state, componentX, componentY, componentZ);
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauString))
-    {
-        auto stringValue = static_cast<jstring>(env->CallObjectMethod(value, symbols->luauStringValue));
-        if (env->ExceptionCheck() || stringValue == nullptr)
-        {
-            reportAndClearJavaException(env);
-            error = "Host string value is unavailable";
-            return false;
-        }
-        const std::string bytes = getJavaUtf8Bytes(env, stringValue);
-        env->DeleteLocalRef(stringValue);
-        if (env->ExceptionCheck())
-        {
-            reportAndClearJavaException(env);
-            error = "Host string value is unavailable";
-            return false;
-        }
-        lua_pushlstring(state, bytes.data(), bytes.size());
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauBuffer))
-    {
-        auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value, symbols->luauBufferValue));
-        if (env->ExceptionCheck() || bytes == nullptr)
-        {
-            reportAndClearJavaException(env);
-            error = "Host buffer value is unavailable";
-            return false;
-        }
-        const std::string contents = getUtf8Bytes(env, bytes);
-        env->DeleteLocalRef(bytes);
-        void* buffer = lua_newbuffer(state, contents.size());
-        if (!contents.empty())
-            std::memcpy(buffer, contents.data(), contents.size());
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauArray))
-    {
-        auto values = static_cast<jobject>(env->CallObjectMethod(value, symbols->luauArrayValues));
-        if (env->ExceptionCheck() || values == nullptr)
-        {
-            reportAndClearJavaException(env);
-            error = "Host array values are unavailable";
-            return false;
-        }
-        auto iterator = static_cast<jobject>(env->CallObjectMethod(values, symbols->listIterator));
-        env->DeleteLocalRef(values);
-        if (env->ExceptionCheck() || iterator == nullptr)
-        {
-            reportAndClearJavaException(env);
-            error = "Host array iterator is unavailable";
-            return false;
-        }
-        lua_createtable(state, 0, 0);
-        const int tableIndex = lua_absindex(state, -1);
-        size_t elementCount = 0;
-        while (true)
-        {
-            const jboolean hasNext = env->CallBooleanMethod(iterator, symbols->iteratorHasNext);
-            if (env->ExceptionCheck())
-            {
-                reportAndClearJavaException(env);
-                env->DeleteLocalRef(iterator);
-                error = "Host array iteration failed";
-                return false;
-            }
-            if (!hasNext)
-                break;
-            auto element = static_cast<jobject>(env->CallObjectMethod(iterator, symbols->iteratorNext));
-            if (env->ExceptionCheck() || element == nullptr)
-            {
-                reportAndClearJavaException(env);
-                if (element != nullptr)
-                    env->DeleteLocalRef(element);
-                env->DeleteLocalRef(iterator);
-                error = "Host array element is unavailable";
-                return false;
-            }
-            const bool pushed = pushHostValue(state, instance, env, element, error);
-            env->DeleteLocalRef(element);
-            if (!pushed)
-            {
-                env->DeleteLocalRef(iterator);
-                return false;
-            }
-            lua_rawseti(state, tableIndex, static_cast<int>(++elementCount));
-        }
-        env->DeleteLocalRef(iterator);
-        if (instance != nullptr)
-        {
-            instance->rememberArray(state, tableIndex, elementCount);
-            instance->rememberHostTable(state, tableIndex);
-        }
-        return true;
-    }
-    if (env->IsInstanceOf(value, symbols->luauTable))
-        return pushHostTable(state, instance, env, value, error);
-
-    error = "Unsupported host value type";
-    return false;
-}
-
-bool pushHostTable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject table, std::string& error)
-{
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr)
-    {
-        error = "Java host table bindings are unavailable";
-        return false;
-    }
-
-    auto values = static_cast<jobject>(env->CallObjectMethod(table, symbols->luauTableValues));
-    if (env->ExceptionCheck() || values == nullptr)
-    {
-        reportAndClearJavaException(env);
-        error = "Host table fields are unavailable";
-        return false;
-    }
-    const jint entryCount = env->CallIntMethod(values, symbols->mapSize);
-    if (env->ExceptionCheck())
-    {
-        reportAndClearJavaException(env);
-        env->DeleteLocalRef(values);
-        error = "Host table field count is unavailable";
-        return false;
-    }
-    auto entrySet = static_cast<jobject>(env->CallObjectMethod(values, symbols->mapEntrySet));
-    env->DeleteLocalRef(values);
-    if (env->ExceptionCheck() || entrySet == nullptr)
-    {
-        reportAndClearJavaException(env);
-        error = "Host table entries are unavailable";
-        return false;
-    }
-    auto iterator = static_cast<jobject>(env->CallObjectMethod(entrySet, symbols->setIterator));
-    env->DeleteLocalRef(entrySet);
-    if (env->ExceptionCheck() || iterator == nullptr)
-    {
-        reportAndClearJavaException(env);
-        error = "Host table iterator is unavailable";
-        return false;
-    }
-
-    lua_createtable(state, 0, static_cast<int>(entryCount));
-    const int tableIndex = lua_absindex(state, -1);
-
-    while (true)
-    {
-        const jboolean hasNext = env->CallBooleanMethod(iterator, symbols->iteratorHasNext);
-        if (env->ExceptionCheck())
-        {
-            reportAndClearJavaException(env);
-            env->DeleteLocalRef(iterator);
-            error = "Host table iteration failed";
-            return false;
-        }
-        if (!hasNext)
-            break;
-
-        auto entry = static_cast<jobject>(env->CallObjectMethod(iterator, symbols->iteratorNext));
-        if (env->ExceptionCheck() || entry == nullptr)
-        {
-            reportAndClearJavaException(env);
-            if (entry != nullptr)
-                env->DeleteLocalRef(entry);
-            env->DeleteLocalRef(iterator);
-            error = "Host table entry is unavailable";
-            return false;
-        }
-        auto key = static_cast<jstring>(env->CallObjectMethod(entry, symbols->mapEntryKey));
-        auto member = static_cast<jobject>(env->CallObjectMethod(entry, symbols->mapEntryValue));
-        env->DeleteLocalRef(entry);
-        if (env->ExceptionCheck() || key == nullptr || member == nullptr)
-        {
-            reportAndClearJavaException(env);
-            if (key != nullptr)
-                env->DeleteLocalRef(key);
-            if (member != nullptr)
-                env->DeleteLocalRef(member);
-            env->DeleteLocalRef(iterator);
-            error = "Host table member is unavailable";
-            return false;
-        }
-
-        const std::string keyBytes = getJavaUtf8Bytes(env, key);
-        env->DeleteLocalRef(key);
-        if (env->ExceptionCheck() || !isValidUtf8(keyBytes))
-        {
-            reportAndClearJavaException(env);
-            env->DeleteLocalRef(member);
-            env->DeleteLocalRef(iterator);
-            error = "Host table key is not valid UTF-8";
-            return false;
-        }
-
-        lua_pushlstring(state, keyBytes.data(), keyBytes.size());
-        if (env->IsInstanceOf(member, symbols->hostFunction))
-        {
-            if (!pushHostFunction(state, instance, env, member))
-            {
-                env->DeleteLocalRef(member);
-                env->DeleteLocalRef(iterator);
-                error = "Host function member could not be pushed";
-                return false;
-            }
-        }
-        else if (env->IsInstanceOf(member, symbols->luauTable))
-        {
-            if (!pushHostTable(state, instance, env, member, error))
-            {
-                env->DeleteLocalRef(member);
-                env->DeleteLocalRef(iterator);
-                return false;
-            }
-        }
-        else if (!pushHostValue(state, instance, env, member, error))
-        {
-            env->DeleteLocalRef(member);
-            env->DeleteLocalRef(iterator);
-            return false;
-        }
-        env->DeleteLocalRef(member);
-        lua_rawset(state, tableIndex);
-    }
-    env->DeleteLocalRef(iterator);
-
-    auto metatableOptional = static_cast<jobject>(env->CallObjectMethod(table, symbols->luauTableMetatable));
-    if (env->ExceptionCheck() || metatableOptional == nullptr)
-    {
-        reportAndClearJavaException(env);
-        error = "Host table metatable is unavailable";
-        return false;
-    }
-    const jboolean hasMetatable = env->CallBooleanMethod(metatableOptional, symbols->optionalIsPresent);
-    if (env->ExceptionCheck())
-    {
-        reportAndClearJavaException(env);
-        env->DeleteLocalRef(metatableOptional);
-        error = "Host table metatable is unavailable";
-        return false;
-    }
-    if (hasMetatable)
-    {
-        auto metatable = static_cast<jobject>(env->CallObjectMethod(metatableOptional, symbols->optionalGet));
-        env->DeleteLocalRef(metatableOptional);
-        if (env->ExceptionCheck() || metatable == nullptr)
-        {
-            reportAndClearJavaException(env);
-            error = "Host table metatable is unavailable";
-            return false;
-        }
-        const bool pushed = pushSharedMetatable(state, instance, env, metatable, error);
-        env->DeleteLocalRef(metatable);
-        if (!pushed)
-            return false;
-        lua_setmetatable(state, tableIndex);
-    }
-    else
-    {
-        env->DeleteLocalRef(metatableOptional);
-    }
-
-    instance->rememberHostTable(state, tableIndex);
-    if (instance->hostTablesReadonly)
-        lua_setreadonly(state, tableIndex, true);
-    return true;
-}
-
-/**
- * Pushes the host's standard library extensions into the library tables, before the sandbox freezes
- * them. The three arrays describe each member in step: the library it belongs to, its name in that
- * library and its value.
- */
 bool applyLibraryExtensions(
     NativeScriptInstance& instance,
     JNIEnv* env,
@@ -3310,9 +2814,6 @@ bool applyLibraryExtensions(
 {
     if (libraryNamesUtf8 == nullptr && memberNamesUtf8 == nullptr && values == nullptr)
         return true;
-    const JniSymbols* symbols = jniSymbols(env);
-    if (symbols == nullptr)
-        return false;
     if (libraryNamesUtf8 == nullptr || memberNamesUtf8 == nullptr || values == nullptr)
     {
         instance.creationError = "Native library extension arrays must all be present";
@@ -3364,55 +2865,27 @@ bool applyLibraryExtensions(
             return false;
         }
         const int libraryIndex = lua_absindex(instance.globalState.get(), -1);
-        std::string error;
-        bool pushed = false;
-        if (env->IsInstanceOf(value, symbols->hostFunction))
-            pushed = pushHostFunction(instance.globalState.get(), &instance, env, value);
-        else if (env->IsInstanceOf(value, symbols->luauTable))
-            pushed = pushHostTable(instance.globalState.get(), &instance, env, value, error);
-        else
-            pushed = pushHostValue(instance.globalState.get(), &instance, env, value, error);
+        ValueCodecContext valueContext;
+        const bool pushed = pushNativeValue(env, instance.globalState.get(), value, valueContext, 0);
         env->DeleteLocalRef(value);
         if (!pushed)
         {
             lua_pop(instance.globalState.get(), 1);
             if (!env->ExceptionCheck())
-                instance.creationError = error.empty() ? "Failed to push a library extension" : error;
+                instance.creationError = valueContext.error.empty() ? "Failed to push a library extension" : valueContext.error;
             return false;
         }
-        lua_pushlstring(instance.globalState.get(), memberName.data(), memberName.size());
-        lua_insert(instance.globalState.get(), -2);
-        lua_settable(instance.globalState.get(), libraryIndex);
+        const int delta = lua_gettop(instance.globalState.get()) - libraryIndex;
+        if (delta != 1)
+        {
+            instance.creationError = "Native library extension push left " + std::to_string(delta) + " values";
+            lua_pop(instance.globalState.get(), delta);
+            return false;
+        }
+        lua_setfield(instance.globalState.get(), libraryIndex, memberName.c_str());
         lua_pop(instance.globalState.get(), 1);
-    }
-    return true;
-}
 
-bool pushSharedMetatable(lua_State* state, NativeScriptInstance* instance, JNIEnv* env, jobject metatable, std::string& error)
-{
-    const jint identity = identityHashCode(env, metatable);
-    const auto cached = instance->metatableRefs.find(identity);
-    if (cached != instance->metatableRefs.end() && env->IsSameObject(cached->second.table, metatable))
-    {
-        lua_getref(state, cached->second.reference);
-        return true;
     }
-
-    if (!pushHostTable(state, instance, env, metatable, error))
-        return false;
-
-    const int reference = lua_ref(state, -1);
-    lua_pop(state, 1);
-    MetatableEntry entry;
-    entry.table = env->NewGlobalRef(metatable);
-    entry.reference = reference;
-    if (entry.table == nullptr)
-    {
-        error = "Host metatable reference is unavailable";
-        return false;
-    }
-    instance->metatableRefs.emplace(identity, entry);
-    lua_getref(state, reference);
     return true;
 }
 
@@ -3438,7 +2911,12 @@ int invokeHostFunction(lua_State* state)
         luaL_error(state, "%s", "Luau host function handle is unavailable");
 
     ValueCodecContext argumentContext;
+    // A table the host pushed reaches it again as the data it holds.
     argumentContext.hostArguments = true;
+    const JniSymbols* const callSymbols = jniSymbols(env);
+    if (callSymbols != nullptr && callSymbols->hostFunctionKeepsTableReferences != nullptr &&
+        env->CallBooleanMethod(handle->function, callSymbols->hostFunctionKeepsTableReferences) == JNI_TRUE)
+        argumentContext.forceTableReferences = true;
     jobjectArray arguments = newNativeValueArray(env, state, lua_gettop(state), argumentContext);
     if (arguments == nullptr)
     {
@@ -6660,6 +6138,181 @@ extern "C"
             return;
         instance->releaseReference(referenceId);
     }
+    /** The state a table handle may be read or written on. */
+    lua_State* referenceState(NativeScriptInstance* instance, JNIEnv* env)
+    {
+        if (instance->activeCallState != nullptr)
+            return instance->activeCallState;
+        if (instance->thread == nullptr || instance->activeOperation != ActiveOperation::None || instance->paused ||
+            lua_status(instance->thread) == LUA_YIELD)
+        {
+            throwNativeException(env, "A Luau table handle can be used only while its instance is idle or inside a host call");
+            return nullptr;
+        }
+        return instance->thread;
+    }
+
+    /** Runs lua_rawset for one handle write, so a read-only table reports an error instead of unwinding. */
+    int rawSetEntry(lua_State* state)
+    {
+        lua_rawset(state, 1);
+        return 0;
+    }
+
+    jobject referenceGetImpl(JNIEnv* env, jlong handle, jlong referenceId, jobject key)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a table handle in its current state");
+            return nullptr;
+        }
+        if (key == nullptr)
+        {
+            throwNativeException(env, "Native table handle key must not be null");
+            return nullptr;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        const int tableIndex = lua_gettop(state);
+        ValueCodecContext context;
+        if (!pushNativeValue(env, state, key, context, 0))
+        {
+            lua_pop(state, 1);
+            if (env->ExceptionCheck())
+                return nullptr;
+            throwNativeException(env, context.error.empty() ? "Failed to push a table key" : context.error);
+            return nullptr;
+        }
+        lua_rawget(state, tableIndex);
+        jobject result = convertValue(env, state, -1, context, 0);
+        lua_pop(state, 2);
+        if (result == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            throwNativeException(env, context.error.empty() ? "Failed to encode a table value" : context.error);
+            return nullptr;
+        }
+        return result;
+    }
+
+    void referenceSetImpl(JNIEnv* env, jlong handle, jlong referenceId, jobject key, jobject value)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot write a table handle in its current state");
+            return;
+        }
+        if (key == nullptr || value == nullptr)
+        {
+            throwNativeException(env, "Native table handle key and value must not be null");
+            return;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return;
+        }
+        const int tableIndex = lua_gettop(state);
+        ValueCodecContext context;
+        if (!pushNativeValue(env, state, key, context, 0) || !pushNativeValue(env, state, value, context, 0))
+        {
+            lua_settop(state, tableIndex - 1);
+            if (env->ExceptionCheck())
+                return;
+            throwNativeException(env, context.error.empty() ? "Failed to push a table entry" : context.error);
+            return;
+        }
+
+        // lua_rawset raises a Lua error on a read-only table, so the write runs protected: the host
+        // sees the VM's own answer instead of an unwound native frame.
+        lua_pushcfunction(state, rawSetEntry, "rawset");
+        lua_pushvalue(state, tableIndex);
+        lua_pushvalue(state, tableIndex + 1);
+        lua_pushvalue(state, tableIndex + 2);
+        const int status = lua_pcall(state, 3, 0, 0);
+        if (status != LUA_OK)
+        {
+            size_t length = 0;
+            const char* message = lua_tolstring(state, -1, &length);
+            const std::string text(message == nullptr ? "Luau table write failed" : std::string(message, length));
+            lua_settop(state, tableIndex - 1);
+            throwNativeException(env, text);
+            return;
+        }
+        lua_settop(state, tableIndex - 1);
+    }
+
+    jint referenceLengthImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a table handle in its current state");
+            return -1;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return -1;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return -1;
+        }
+        const int length = lua_objlen(state, -1);
+        lua_pop(state, 1);
+        return length;
+    }
+
+    jobject referenceEntriesImpl(JNIEnv* env, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+
+        auto* instance = reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
+        if (instance == nullptr || instance->faulted)
+        {
+            throwNativeException(env, "Script instance cannot read a table handle in its current state");
+            return nullptr;
+        }
+        lua_State* state = referenceState(instance, env);
+        if (state == nullptr)
+            return nullptr;
+        if (!instance->pushReference(state, referenceId))
+        {
+            throwNativeException(env, "A Luau handle does not belong to this script instance");
+            return nullptr;
+        }
+        // The data view copies the entries and breaks a cycle with a nested handle.
+        ValueCodecContext context;
+        context.forceDataTables = true;
+        jobject result = convertValue(env, state, -1, context, 0);
+        lua_pop(state, 1);
+        if (result == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            throwNativeException(env, context.error.empty() ? "Failed to encode a table handle" : context.error);
+            return nullptr;
+        }
+        return result;
+    }
     } // namespace leawind::luau
 
     /**
@@ -7600,6 +7253,80 @@ extern "C"
         using namespace leawind::luau;
         releaseReferenceImpl(handle, referenceId);
     }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceGet(JNIEnv* env, jclass, jlong handle, jlong referenceId, jobject key)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return referenceGetImpl(env, handle, referenceId, key);
+            }
+        );
+    }
+
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceSet(
+        JNIEnv* env,
+        jclass,
+        jlong handle,
+        jlong referenceId,
+        jobject key,
+        jobject value
+    )
+    {
+        using namespace leawind::luau;
+        try
+        {
+            referenceSetImpl(env, handle, referenceId, key, value);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+    }
+
+    JNIEXPORT jint JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceLength(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        try
+        {
+            return referenceLengthImpl(env, handle, referenceId);
+        }
+        catch (const std::exception& exception)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, std::string("Native Luau failure: ") + exception.what());
+        }
+        catch (...)
+        {
+            if (!env->ExceptionCheck())
+                throwNativeException(env, "Unknown native Luau failure");
+        }
+        return -1;
+    }
+
+    JNIEXPORT jobject JNICALL
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceEntries(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    {
+        using namespace leawind::luau;
+        return guardNativeCall<jobject>(
+            env,
+            [&]()
+            {
+                return referenceEntriesImpl(env, handle, referenceId);
+            }
+        );
+    }
+
 
     JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setBreakpoint(
         JNIEnv* env,

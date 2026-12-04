@@ -29,8 +29,8 @@ class LuauValueTest {
   @Test
   void containersAreImmutableCopies() {
     var list = new ArrayList<LuauValue>();
-    list.add(LuauNil.INSTANCE);
-    LuauArray array = new LuauArray(list);
+    list.add(new LuauNumber(1));
+    LuauTable array = LuauTable.sequence(list);
     list.add(new LuauBoolean(true));
 
     var map = new HashMap<String, LuauValue>();
@@ -40,9 +40,12 @@ class LuauValueTest {
 
     assertEquals(1, array.values().size());
     assertEquals(1, table.values().size());
-    assertThrows(UnsupportedOperationException.class, () -> array.values().add(new LuauNumber(1)));
     assertThrows(
-        UnsupportedOperationException.class, () -> table.values().put("x", LuauNil.INSTANCE));
+        UnsupportedOperationException.class,
+        () -> array.values().put(new LuauNumber(1), LuauNil.INSTANCE));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> table.values().put(new LuauString("x"), LuauNil.INSTANCE));
   }
 
   @Test
@@ -77,7 +80,7 @@ class LuauValueTest {
   void listCopyRejectsNullValues() {
     assertThrows(
         NullPointerException.class,
-        () -> new LuauArray(java.util.Arrays.asList(LuauNil.INSTANCE, null)));
+        () -> LuauTable.sequence(java.util.Arrays.asList(new LuauNumber(1), null)));
   }
 
   @Test
@@ -88,7 +91,7 @@ class LuauValueTest {
         "value contains an unpaired UTF-16 surrogate",
         assertThrows(IllegalArgumentException.class, () -> new LuauString(malformed)).getMessage());
     assertEquals(
-        "table key contains an unpaired UTF-16 surrogate",
+        "value contains an unpaired UTF-16 surrogate",
         assertThrows(
                 IllegalArgumentException.class,
                 () -> LuauTable.of(java.util.Map.of(malformed, LuauNil.INSTANCE)))

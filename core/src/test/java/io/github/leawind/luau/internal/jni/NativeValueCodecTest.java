@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
@@ -22,11 +21,13 @@ class NativeValueCodecTest {
   void preservesUtf8TableKeysWithoutSharingInternalArrays() {
     LuauValue original =
         LuauTable.of(
-            Map.of("emoji😀\0", new LuauArray(List.of(new LuauString(""), new LuauBoolean(true)))));
+            Map.of(
+                "emoji😀\0",
+                LuauTable.sequence(List.of(new LuauString(""), new LuauBoolean(true)))));
 
     NativeValue[] encoded = NativeValueCodec.toNativeValues(List.of(original), NO_VM);
-    byte[][] leakedKeys = encoded[0].keysUtf8();
-    leakedKeys[0][0] ^= 1;
+    NativeValue[] leakedKeys = encoded[0].keys();
+    leakedKeys[0] = null;
 
     assertEquals(List.of(original), NativeValueCodec.fromNativeValues(encoded, NO_VM));
   }
@@ -46,13 +47,14 @@ class NativeValueCodecTest {
         IllegalArgumentException.class,
         () ->
             NativeValueCodec.toNativeValues(
-                List.of(new LuauArray(Collections.nCopies(10_001, new LuauBoolean(true)))), NO_VM));
+                List.of(LuauTable.sequence(Collections.nCopies(10_001, new LuauBoolean(true)))),
+                NO_VM));
   }
 
   @Test
   void rejectsMalformedUtf8FromTheNativeBoundary() {
     NativeValue malformed =
-        new NativeValue(3, false, 0, 0, 0, 0, new byte[] {(byte) 0xff}, null, null);
+        new NativeValue(3, false, 0, 0, 0, 0, 0, 0, new byte[] {(byte) 0xff}, null, null);
 
     assertThrows(
         IllegalArgumentException.class,

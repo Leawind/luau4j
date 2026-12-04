@@ -4,6 +4,11 @@
 
 Breaking changes:
 
+- A function is a value that crosses the boundary: a script hands a closure to a host function as `LuauFunction`, the host calls it during the invocation or after it returns, and a host function may return a function of its own.
+  `ScriptInstance.call` invokes any callable value, including a table that carries `__call`, and `invokeExport` is the shortcut for a named member of the export table.
+- `LuauArray` is gone: a table holds the keys a Luau table holds, so a script table arrives as `LuauTable` with those keys and a sequence is built with `LuauTable.sequence`.
+  `LuauTable.values()` is keyed by the Luau key, nil is not a table entry, and a table that is sparse or mixes key types arrives as it is.
+- A table that carries a metatable, and a table that refers to itself, arrive as `LuauTableRef`, which names the table itself: the host reads and writes its entries in place, and a host function that keeps the tables it receives declares it with `HostFunction.keepingTableReferences`.
 - A host module exports one table rather than a flat set of functions.
   A host that supplies an export table returns the table itself.
 - `ExecutionResult.RuntimeFailed` carries the error value Luau raised, as `ErrorValue`, beside the message.
@@ -21,7 +26,9 @@ Changes:
   A suspended call keeps its host context and its remaining budget, and the time it stays suspended is not charged to it.
 - Tables a host provides may be nested, may carry data beside their functions, and may have a metatable.
   Scripts call their members and use methods and operators such as addition, length, equality and conversion to text on them.
-- A table a host provides is read-only for the script, and the script cannot hand one back as data.
+- A table a host provides is read-only for the script.
+- A method a host metatable defines receives the table the script called it on, and a host value that appears twice in one call is one table for the script, so `rawequal` answers for it.
+  A script that returns a table with a metatable, or a self-referencing table, hands the host the table itself rather than a copy.
 - Three-dimensional vectors cross the Java/Luau boundary as `LuauVector`, and scripts can use Luau's native vector arithmetic and equality on them.
 - A script instance can be given globals: the program declares their types when it is compiled, each instance supplies the values, and scripts read them by name.
   The sandbox freezes the table that holds them, every VM receives its own copy, and resetting the instance restores the values.

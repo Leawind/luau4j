@@ -14,7 +14,6 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
 import io.github.leawind.luau.v1.api.value.LuauMember;
@@ -142,7 +141,7 @@ class HostModulesTest {
                       "message",
                       new LuauString("你好"),
                       "values",
-                      new LuauArray(List.of(new LuauBoolean(true), new LuauNumber(42)))))),
+                      LuauTable.sequence(List.of(new LuauBoolean(true), new LuauNumber(42)))))),
           completed(first.invokeExport("echo", List.of())).values());
 
       List<LuauValue> safeValues =
@@ -152,7 +151,7 @@ class HostModulesTest {
               new LuauNumber(3.5),
               new LuauString("值😀"),
               new LuauBuffer(new byte[] {0, 1, -1}),
-              new LuauArray(List.of(new LuauNumber(1), new LuauString("two"))),
+              LuauTable.sequence(List.of(new LuauNumber(1), new LuauString("two"))),
               LuauTable.of(Map.of("key", new LuauString("value"))));
       for (var value : safeValues) {
         assertEquals(

@@ -23,6 +23,8 @@ import io.github.leawind.luau.v1.api.runtime.StandardLibrary;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauMember;
+import io.github.leawind.luau.v1.api.value.LuauTable;
+import io.github.leawind.luau.v1.api.value.LuauTableRef;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -73,10 +75,10 @@ public final class ScriptInstance implements AutoCloseable {
   private final List<HostModule> hostModules;
   private final InstanceConfig config;
   private final byte[][] globalNamesUtf8;
-  private final LuauMember[] globalValues;
+  private final NativeValue[] globalValues;
   private final byte[][] libraryExtensionNamesUtf8;
   private final byte[][] libraryExtensionKeysUtf8;
-  private final LuauMember[] libraryExtensionValues;
+  private final NativeValue[] libraryExtensionValues;
   private final HostFunction requireLoader;
   private final ScriptDebugger debugger;
   private final ReentrantReadWriteLock nativeHandleLock = new ReentrantReadWriteLock();
@@ -114,7 +116,10 @@ public final class ScriptInstance implements AutoCloseable {
       ++globalIndex;
     }
     NativeValueCodec.requireWithinBoundary(globalValueList);
-    this.globalValues = globalValueList.toArray(LuauMember[]::new);
+    // Globals are host configuration, so they are encoded once here; no VM exists yet, which is also
+    // why a handle cannot be one.
+    this.globalValues =
+        NativeValueCodec.toNativeValues(globalValueList, HandleRegistry.detached());
 
     int extensionCount = 0;
     for (Map<String, LuauMember> members : config.libraryExtensions().values()) {
@@ -139,7 +144,10 @@ public final class ScriptInstance implements AutoCloseable {
       }
     }
     NativeValueCodec.requireWithinBoundary(extensionValueList);
-    this.libraryExtensionValues = extensionValueList.toArray(LuauMember[]::new);
+    // A library extension is host configuration as well, so it is encoded once here, before any VM
+    // exists to hand out handles.
+    this.libraryExtensionValues =
+        NativeValueCodec.toNativeValues(extensionValueList, HandleRegistry.detached());
     this.requireLoader = config.requireLoader().orElse(null);
 
     this.ownerThread = Thread.currentThread();
@@ -649,6 +657,93 @@ public final class ScriptInstance implements AutoCloseable {
     }
     throw HostCallException.withValue(
         message, NativeValueCodec.fromNativeValue(errorValue, handleRegistry));
+  }
+
+  /**
+   * Reads one entry of a table handle, the upstream {@code lua_rawget}.
+   *
+   * <p>Internal to {@link io.github.leawind.luau.v1.api.value.LuauTableRef#get(LuauValue)}, which
+   * documents what the host sees.
+   *
+   * @param table the table handle
+   * @param key the key to read
+   * @return the value stored under the key
+   * @throws IllegalStateException if the handle is unusable or the VM cannot serve the read
+   */
+  public LuauValue tableGet(LuauTableRef table, LuauValue key) {
+    checkOwnerThread();
+    requireTableHandle(table);
+    NativeValue nativeKey = NativeValueCodec.toNativeValues(List.of(key), handleRegistry)[0];
+    NativeValue result =
+        NativeBindings.referenceGet(nativeHandle, HandleRegistry.referenceOf(table), nativeKey);
+    return NativeValueCodec.fromNativeValue(result, handleRegistry);
+  }
+
+  /**
+   * Writes one entry of a table handle, the upstream {@code lua_rawset}.
+   *
+   * <p>Internal to {@link io.github.leawind.luau.v1.api.value.LuauTableRef#set(LuauValue,
+   * LuauMember)}.
+   *
+   * @param table the table handle
+   * @param key the key to write
+   * @param value the value to store
+   * @throws IllegalStateException if the handle is unusable or the table rejects the write
+   */
+  public void tableSet(LuauTableRef table, LuauValue key, LuauMember value) {
+    checkOwnerThread();
+    requireTableHandle(table);
+    NativeValue nativeKey = NativeValueCodec.toNativeValues(List.of(key), handleRegistry)[0];
+    NativeValue nativeValue = NativeValueCodec.toNativeValues(List.of(value), handleRegistry)[0];
+    NativeBindings.referenceSet(
+        nativeHandle, HandleRegistry.referenceOf(table), nativeKey, nativeValue);
+  }
+
+  /**
+   * Returns the length of a table handle, the upstream {@code lua_objlen}.
+   *
+   * <p>Internal to {@link io.github.leawind.luau.v1.api.value.LuauTableRef#length()}.
+   *
+   * @param table the table handle
+   * @return the length the VM reports
+   * @throws IllegalStateException if the handle is unusable
+   */
+  public int tableLength(LuauTableRef table) {
+    checkOwnerThread();
+    requireTableHandle(table);
+    return NativeBindings.referenceLength(nativeHandle, HandleRegistry.referenceOf(table));
+  }
+
+  /**
+   * Copies the contents of a table handle as data.
+   *
+   * <p>Internal to {@link io.github.leawind.luau.v1.api.value.LuauTableRef#toTable()}.
+   *
+   * @param table the table handle
+   * @return an immutable copy of the table's own entries
+   * @throws IllegalStateException if the handle is unusable
+   */
+  public LuauTable tableCopy(LuauTableRef table) {
+    checkOwnerThread();
+    requireTableHandle(table);
+    NativeValue result =
+        NativeBindings.referenceEntries(nativeHandle, HandleRegistry.referenceOf(table));
+    return (LuauTable) NativeValueCodec.fromNativeValue(result, handleRegistry);
+  }
+
+  private void requireTableHandle(LuauTableRef table) {
+    Objects.requireNonNull(table, "table");
+    if (nativeHandle == 0) {
+      throw new IllegalStateException("Script instance is closed");
+    }
+    if (!table.isValid()) {
+      throw new IllegalStateException("The Luau handle is closed or was invalidated by a reset");
+    }
+    if (table.instance() != this) {
+      throw new IllegalStateException(
+          "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+    handleRegistry.drain();
   }
 
   /**

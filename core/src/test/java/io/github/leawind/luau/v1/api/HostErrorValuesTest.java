@@ -50,8 +50,8 @@ class HostErrorValuesTest {
       List<LuauValue> caught = completed(instance.invokeExport("caughtTable", List.of())).values();
       assertEquals(new LuauBoolean(false), caught.get(0));
       LuauTable error = assertInstanceOf(LuauTable.class, caught.get(1));
-      assertEquals(new LuauNumber(400), error.values().get("code"));
-      assertEquals(new LuauString("bad request"), error.values().get("message"));
+      assertEquals(new LuauNumber(400), error.field("code").orElseThrow());
+      assertEquals(new LuauString("bad request"), error.field("message").orElseThrow());
     }
   }
 

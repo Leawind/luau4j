@@ -12,13 +12,13 @@ import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.host.HostModuleFactory;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
+import io.github.leawind.luau.v1.api.value.LuauTableRef;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +46,9 @@ class HostValuesTest {
                         },
                     "heal",
                     (HostFunction) (context, arguments) -> List.of(new LuauNumber(0))))
-            .field("tags", new LuauArray(List.of(new LuauString("alpha"), new LuauString("beta"))))
+            .field(
+                "tags",
+                LuauTable.sequence(List.of(new LuauString("alpha"), new LuauString("beta"))))
             .build();
 
     try (CompiledChunk chunk =
@@ -139,9 +141,8 @@ class HostValuesTest {
           completed(instance.invokeExport("length", List.of())).values());
       assertEquals(1, lengthCalls.get());
       assertEquals(
-          List.of(
-              LuauTable.of("x", new LuauNumber(1), "y", new LuauNumber(2), "z", new LuauNumber(2))),
-          lengthArguments);
+          LuauTable.of("x", new LuauNumber(1), "y", new LuauNumber(2), "z", new LuauNumber(2)),
+          lengthArguments.get(0));
 
       assertEquals(
           List.of(new LuauBoolean(true)),
@@ -417,7 +418,7 @@ class HostValuesTest {
   }
 
   @Test
-  void aFrozenScriptTableKeepsItsMetatableOnTheLuauSide() {
+  void aFrozenScriptTableArrivesWithItsMetatable() {
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { take: (any) -> any }",
@@ -435,18 +436,19 @@ class HostValuesTest {
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
-      var failure =
+      // The table is frozen, which exists only on the Luau side, so it crosses as the table itself.
+      LuauTableRef given =
           assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class, instance.invokeExport("give", List.of()));
-      assertTrue(failure.message().contains("metatables"), failure::message);
+              LuauTableRef.class,
+              completed(instance.invokeExport("give", List.of())).values().get(0));
+      assertEquals(LuauTable.of(), given.toTable());
     }
   }
 
   @Test
-  void scriptsCannotHandHostTablesBackAsData() {
+  void aHostTableHandedBackByTheScriptArrivesAsAReference() {
     LuauTable metatable =
         LuauTable.of("__len", (HostFunction) (context, arguments) -> List.of(new LuauNumber(0)));
-
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { vec3: any }",
@@ -457,20 +459,30 @@ class HostValuesTest {
                     give = function()
                         return host.vec3
                     end,
+                    same = function(): boolean
+                        return rawequal(host.vec3, host.vec3)
+                    end,
                 }
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
-      var failure =
+      LuauTableRef given =
           assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class, instance.invokeExport("give", List.of()));
-      assertTrue(failure.message().contains("metatable"), failure::message);
+              LuauTableRef.class,
+              completed(instance.invokeExport("give", List.of())).values().get(0));
+      assertTrue(given.isValid());
+      assertEquals(
+          LuauTable.of("x", new LuauNumber(1), "y", new LuauNumber(2), "z", new LuauNumber(2)),
+          given.toTable());
+      assertEquals(
+          List.of(new LuauBoolean(true)),
+          completed(instance.invokeExport("same", List.of())).values());
     }
   }
 
   @Test
-  void scriptTablesWithMetatablesCannotCrossIntoJava() {
+  void aScriptTableWithAMetatableArrivesAsAReference() {
     try (CompiledChunk chunk =
             compile(
                 "return (nil :: any) :: { echo: (any) -> any }",
@@ -480,20 +492,28 @@ class HostValuesTest {
                         (HostFunction) (context, arguments) -> List.<LuauMember>copyOf(arguments)),
                 """
                 local host = require("test/values@1")
+                local scripted = setmetatable({ value = 1 }, { __index = function() return 2 end })
                 return {
                     pass = function()
-                        local scripted = setmetatable({ value = 1 }, { __index = function() return 2 end })
                         return host.echo(scripted)
+                    end,
+                    inherited = function(): number
+                        return host.echo(scripted).missing
                     end,
                 }
                 """);
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
-      var failure =
+      LuauTableRef passed =
           assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class, instance.invokeExport("pass", List.of()));
-      assertTrue(failure.message().contains("metatable"), failure::message);
+              LuauTableRef.class,
+              completed(instance.invokeExport("pass", List.of())).values().get(0));
+      assertEquals(LuauTable.of("value", new LuauNumber(1)), passed.toTable());
+      // The handle names the table itself, so the metatable still answers for it.
+      assertEquals(
+          List.of(new LuauNumber(2)),
+          completed(instance.invokeExport("inherited", List.of())).values());
     }
   }
 
@@ -562,7 +582,7 @@ class HostValuesTest {
   }
 
   @Test
-  void hostTablesCarryingFunctionsCrossAsHandles() {
+  void hostTablesCarryingFunctionsCrossAsData() {
     HostFunction constant = (context, arguments) -> List.of(new LuauNumber(42));
 
     try (CompiledChunk chunk =
@@ -577,7 +597,8 @@ class HostValuesTest {
       var passed =
           completed(instance.invokeExport("pass", List.of(LuauTable.of("constant", constant))));
       LuauTable table = assertInstanceOf(LuauTable.class, passed.values().get(0));
-      LuauFunction handle = assertInstanceOf(LuauFunction.class, table.values().get("constant"));
+      LuauFunction handle =
+          assertInstanceOf(LuauFunction.class, table.field("constant").orElseThrow());
       assertTrue(handle.isValid());
       assertEquals(
           List.of(new LuauNumber(42)), completed(instance.call(handle, List.of())).values());
@@ -594,7 +615,7 @@ class HostValuesTest {
   }
 
   private static double number(LuauTable table, String key) {
-    return ((LuauNumber) table.values().get(key)).value();
+    return ((LuauNumber) table.field(key).orElseThrow()).value();
   }
 
   private static CompiledChunk compile(
@@ -644,7 +665,8 @@ class HostValuesTest {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
 
       assertEquals(
-          List.of(new LuauArray(List.of(new LuauNumber(1), new LuauNumber(2), new LuauNumber(3)))),
+          List.of(
+              LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(2), new LuauNumber(3)))),
           completed(instance.invokeExport("sort", List.of())).values());
       assertTrue(comparisons.get() > 0);
 
@@ -654,6 +676,12 @@ class HostValuesTest {
   }
 
   private static ExecutionResult.Completed completed(ExecutionResult result) {
-    return assertInstanceOf(ExecutionResult.Completed.class, result);
+    return assertInstanceOf(
+        ExecutionResult.Completed.class,
+        result,
+        () ->
+            result instanceof ExecutionResult.RuntimeFailed failed
+                ? failed.message()
+                : String.valueOf(result));
   }
 }

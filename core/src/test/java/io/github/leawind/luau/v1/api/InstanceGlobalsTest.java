@@ -12,7 +12,6 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.host.HostModule;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
-import io.github.leawind.luau.v1.api.value.LuauArray;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
 import io.github.leawind.luau.v1.api.value.LuauMember;
@@ -53,9 +52,9 @@ class InstanceGlobalsTest {
                 "inner",
                 LuauTable.of(Map.of("x", new LuauNumber(7))),
                 "list",
-                new LuauArray(List.of(new LuauNumber(1), new LuauNumber(2))),
+                LuauTable.sequence(List.of(new LuauNumber(1), new LuauNumber(2))),
                 "empty",
-                new LuauArray(List.of()),
+                LuauTable.sequence(List.of()),
                 "bytes",
                 new LuauBuffer(new byte[] {1, 2, 3})));
     var compilation =
@@ -312,7 +311,7 @@ class InstanceGlobalsTest {
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance =
             chunk.createInstance(
-                new InstanceConfig(MEMORY, Map.of("list", new LuauArray(List.of(first)))))) {
+                new InstanceConfig(MEMORY, Map.of("list", LuauTable.sequence(List.of(first)))))) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       assertEquals(new LuauNumber(3), completed(instance.invokeExport("ping", List.of())));
     }
@@ -343,10 +342,12 @@ class InstanceGlobalsTest {
                 return {
                     shared = function(): boolean
                         return getmetatable(a :: any) == getmetatable(b :: any)
-                            and getmetatable(a :: any) == getmetatable(host.other :: any)
                     end,
                     bump = function(): number
                         return a.bump()
+                    end,
+                    moduleBump = function(): number
+                        return host.other.bump()
                     end,
                 }
                 """),
@@ -359,6 +360,7 @@ class InstanceGlobalsTest {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       assertEquals(new LuauBoolean(true), completed(instance.invokeExport("shared", List.of())));
       assertEquals(new LuauNumber(1), completed(instance.invokeExport("bump", List.of())));
+      assertEquals(new LuauNumber(1), completed(instance.invokeExport("moduleBump", List.of())));
     }
   }
 

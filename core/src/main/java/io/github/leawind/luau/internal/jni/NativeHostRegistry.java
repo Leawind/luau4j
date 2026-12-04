@@ -67,9 +67,21 @@ public final class NativeHostRegistry {
     this.references = Objects.requireNonNull(references, "references");
   }
 
-  /** Called by JNI. Returns null when the module is not registered. */
-  public LuauTable exports(byte[] moduleNameUtf8) {
-    return moduleExports.get(decodeUtf8(moduleNameUtf8, "module name"));
+  /**
+   * Encodes the exports of one host module for the VM that requires it.
+   *
+   * <p>Called by JNI. The table is encoded the same way every other host value is, so a module
+   * export carries host functions, nested tables and metatables exactly as an argument does.
+   *
+   * @param moduleNameUtf8 the module name
+   * @return the encoded export table, or null when the module is not registered
+   */
+  public NativeValue exports(byte[] moduleNameUtf8) {
+    LuauTable exports = moduleExports.get(decodeUtf8(moduleNameUtf8, "module name"));
+    if (exports == null) {
+      return null;
+    }
+    return NativeValueCodec.toNativeValues(List.of(exports), references)[0];
   }
 
   /** Called by JNI. All Java failures are converted before returning to native code. */

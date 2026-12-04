@@ -42,7 +42,7 @@ class ErrorValuesTest {
 
     var data = assertInstanceOf(ErrorValue.Data.class, failure.errorValue().orElseThrow());
     var table = assertInstanceOf(LuauTable.class, data.value());
-    assertEquals(new LuauNumber(1), table.values().get("code"));
+    assertEquals(new LuauNumber(1), table.field("code").orElseThrow());
     assertEquals("Luau error of type table", failure.message());
   }
 

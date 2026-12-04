@@ -16,9 +16,11 @@ import java.util.List;
  * and every byte counted through {@link HostCallContext#recordOutputBytes(long)} against the
  * host-output limit.
  *
- * <p>Arguments follow the value boundary. A plain script table the script passes back arrives as
- * data and its metatable stays on the Luau side; a table that carries a metatable, a table the host
- * created itself and any reference that has to keep its identity arrive as a handle instead.
+ * <p>Arguments follow the value boundary. A plain table arrives as data, which is a copy; a table
+ * that carries a metatable and a table that refers to itself arrive as a {@link
+ * io.github.leawind.luau.v1.api.value.LuauTableRef} instead, since a copy of either would lose what
+ * the script sees. A host function that keeps a table declares it with {@link
+ * #keepingTableReferences(HostFunction)}, so that every table it receives arrives as a reference.
  */
 @FunctionalInterface
 public interface HostFunction extends LuauMember {
@@ -34,4 +36,44 @@ public interface HostFunction extends LuauMember {
    */
   List<LuauMember> invoke(HostCallContext context, List<LuauValue> arguments)
       throws HostCallException;
+
+  /**
+   * Declares whether the tables this call receives have to keep their identity.
+   *
+   * <p>A host function that stores a table, or writes to it after returning, needs the table itself
+   * rather than a copy of it. Every other host function gets data, which is cheaper and cannot go
+   * stale.
+   *
+   * @return whether every table argument arrives as a reference
+   */
+  default boolean keepsTableReferences() {
+    return false;
+  }
+
+  /**
+   * Wraps a host function that keeps the tables it is given.
+   *
+   * <p>The returned function behaves exactly like the one it wraps, and every table argument
+   * arrives as a {@link io.github.leawind.luau.v1.api.value.LuauTableRef}, including tables nested
+   * in another table.
+   *
+   * @param function the host function to wrap
+   * @return a host function whose table arguments are references
+   * @throws NullPointerException if {@code function} is null
+   */
+  static HostFunction keepingTableReferences(HostFunction function) {
+    java.util.Objects.requireNonNull(function, "function");
+    return new HostFunction() {
+      @Override
+      public boolean keepsTableReferences() {
+        return true;
+      }
+
+      @Override
+      public List<LuauMember> invoke(HostCallContext context, List<LuauValue> arguments)
+          throws HostCallException {
+        return function.invoke(context, arguments);
+      }
+    };
+  }
 }
