@@ -81,7 +81,7 @@ public sealed interface ExecutionResult
    * example {@code "Luau error of type table"}, and the value itself is available through {@link
    * ErrorValue}.
    *
-   * @param message the error text, at most 64 KiB
+   * @param message the error text, cut at a UTF-8 boundary to at most 64 KiB
    * @param errorValue the error value Luau raised, empty when the failure has none
    * @param metrics the resource usage of the invocation
    */

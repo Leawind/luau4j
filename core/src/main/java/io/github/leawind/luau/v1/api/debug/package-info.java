@@ -18,8 +18,12 @@
  * <p>Reading a variable may meet a value the data boundary cannot carry. Data arrives as a {@link
  * io.github.leawind.luau.v1.api.value.LuauValue}, a function or a coroutine arrives as a {@link
  * DebugFunction} or {@link DebugThread} handle, and anything else arrives as a {@link DebugOpaque}
- * reference. Writing accepts only a {@link io.github.leawind.luau.v1.api.value.LuauValue}, so a
- * handle can never be injected back into a script.
+ * reference. Writing a local or an upvalue takes any of those values except the opaque reference,
+ * so a handle read out of the program can be stored back into it.
+ *
+ * <p>Stopping on a breakpoint and interrupting a running program both end a resume the same way
+ * upstream does, and a debugger can also raise an error into a paused program so that its {@code
+ * pcall} handles the stop as an ordinary error.
  *
  * <p>Sessions belong to the thread that owns the program; only pause and termination requests may
  * come from other threads.

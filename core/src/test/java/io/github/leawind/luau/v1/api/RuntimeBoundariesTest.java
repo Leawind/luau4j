@@ -1,6 +1,7 @@
 package io.github.leawind.luau.v1.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -236,11 +237,15 @@ class RuntimeBoundariesTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
       var failure = assertInstanceOf(ExecutionResult.RuntimeFailed.class, chunk.execute());
-      assertTrue(failure.message().endsWith("[truncated]"), failure::message);
-      assertTrue(!failure.message().contains("\uFFFD"), failure::message);
+      // The text is cut at a UTF-8 boundary and nothing is appended, so what survives is exactly a
+      // prefix of the message Luau produced.
+      assertFalse(failure.message().contains("[truncated]"), failure::message);
+      assertFalse(failure.message().contains("\uFFFD"), failure::message);
       assertTrue(
-          failure.message().getBytes(StandardCharsets.UTF_8).length <= ERROR_MESSAGE_LIMIT + 32,
+          failure.message().getBytes(StandardCharsets.UTF_8).length <= ERROR_MESSAGE_LIMIT,
           () -> "error message was " + failure.message().length() + " characters");
+      assertTrue(
+          failure.message().chars().anyMatch(character -> character == '\u754C'), failure::message);
     }
   }
 

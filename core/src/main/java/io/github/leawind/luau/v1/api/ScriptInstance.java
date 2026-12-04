@@ -1,6 +1,7 @@
 package io.github.leawind.luau.v1.api;
 
 import io.github.leawind.luau.internal.jni.NativeBindings;
+import io.github.leawind.luau.internal.jni.NativeDebugValue;
 import io.github.leawind.luau.internal.jni.NativeHostRegistry;
 import io.github.leawind.luau.internal.jni.NativeResultDecoder;
 import io.github.leawind.luau.internal.jni.NativeValue;
@@ -814,7 +815,12 @@ public final class ScriptInstance implements AutoCloseable {
     }
   }
 
-  synchronized void checkDebuggerAccess(boolean allowPaused) {
+  /**
+   * Checks the access a debugger change needs: the owner thread, a live instance and no running
+   * invocation. A paused invocation keeps its coroutine, so changing breakpoints while it waits is
+   * allowed and reaches the same prototypes the pause retained.
+   */
+  synchronized void checkDebuggerAccess() {
     checkOwnerThread();
     if (nativeHandle == 0) {
       throw new IllegalStateException("Script instance is closed");
@@ -823,9 +829,6 @@ public final class ScriptInstance implements AutoCloseable {
       throw new IllegalStateException("Script instance is faulted");
     }
     checkNotRunning();
-    if (!allowPaused && pausedOperation != null) {
-      throw new IllegalStateException("Breakpoints cannot change while execution is paused");
-    }
   }
 
   synchronized void checkDebuggerReadAccess() {
@@ -854,16 +857,16 @@ public final class ScriptInstance implements AutoCloseable {
     return nativeHandle;
   }
 
-  synchronized boolean debugAtBreakpoint() {
+  synchronized boolean debugAtBreakpoint(long threadId) {
     checkOwnerThread();
     if (nativeHandle == 0) {
       throw new IllegalStateException("Script instance is closed");
     }
-    return NativeBindings.debugAtBreakpoint(nativeHandle) != 0;
+    return NativeBindings.debugAtBreakpoint(nativeHandle, threadId) != 0;
   }
 
   synchronized int updateBreakpoint(String moduleName, int line, boolean enabled) {
-    checkDebuggerAccess(false);
+    checkDebuggerAccess();
     return NativeBindings.setBreakpoint(
         nativeHandle, moduleName.getBytes(StandardCharsets.UTF_8), line, enabled);
   }
@@ -900,18 +903,22 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   synchronized ExecutionResult resumePaused() {
-    return continuePaused(0);
+    return continuePaused(0, null);
+  }
+
+  synchronized ExecutionResult resumePausedError(NativeDebugValue error) {
+    return continuePaused(0, Objects.requireNonNull(error, "error"));
   }
 
   synchronized ExecutionResult stepPaused(int stepMode) {
     if (stepMode < 1 || stepMode > 3) {
       throw new IllegalArgumentException("Debugger step mode must be between 1 and 3");
     }
-    return continuePaused(stepMode);
+    return continuePaused(stepMode, null);
   }
 
-  private ExecutionResult continuePaused(int stepMode) {
-    checkDebuggerAccess(true);
+  private ExecutionResult continuePaused(int stepMode, NativeDebugValue error) {
+    checkDebuggerAccess();
     if (pausedOperation == null || pausedHostContext == null || pauseInfo == null) {
       throw new IllegalStateException("Script instance is not paused");
     }
@@ -923,7 +930,9 @@ public final class ScriptInstance implements AutoCloseable {
     try {
       ExecutionResult result =
           NativeResultDecoder.decodeExecutionResult(
-              NativeBindings.resumeInstance(nativeHandle, hostContext, stepMode));
+              error == null
+                  ? NativeBindings.resumeInstance(nativeHandle, hostContext, stepMode)
+                  : NativeBindings.resumeInstanceError(nativeHandle, hostContext, error));
       acceptInvocationResult(result, operation, hostContext);
       return result;
     } catch (RuntimeException | Error throwable) {
@@ -936,7 +945,7 @@ public final class ScriptInstance implements AutoCloseable {
   }
 
   synchronized ExecutionResult terminatePaused() {
-    checkDebuggerAccess(true);
+    checkDebuggerAccess();
     if (pausedOperation == null) {
       throw new IllegalStateException("Script instance is not paused");
     }

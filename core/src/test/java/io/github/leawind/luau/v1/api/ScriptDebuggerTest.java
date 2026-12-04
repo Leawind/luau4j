@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.v1.api.debug.Breakpoint;
+import io.github.leawind.luau.v1.api.debug.DebugThread;
 import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.debug.SourceLocation;
 import io.github.leawind.luau.v1.api.host.HostCallContext;
@@ -65,49 +66,76 @@ class ScriptDebuggerTest {
       """;
 
   @Test
-  void reportsTheBreakpointContextOnlyInsideTheDebugBreakHook() {
-    var compilation =
-        LuauRuntime.compile(
-            "debug/atbreakpoint",
-            """
-            local value = 40
-            value += 2
-            return value
-            """);
-    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+  void reportsTheBreakpointInstructionOfAPauseABreakpointProduced() {
+    try (CompiledChunk chunk = compileLoopModule("debug/atbreakpoint");
+        ScriptInstance instance = chunk.createInstance()) {
+      assertEquals(3, instance.debugger().setBreakpoint("debug/atbreakpoint", 3).resolvedLine());
 
-    AtomicReference<ScriptInstance> created = new AtomicReference<>();
-    List<Boolean> observed = new ArrayList<>();
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      DebugThread paused = instance.debugger().pausedThread().orElseThrow();
+      assertTrue(instance.debugger().atBreakpoint(paused));
+      assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
+    }
+  }
+
+  @Test
+  void debugBreakHookReportsTheLineAndTheThreadIdentity() {
+    List<Long> threadIds = new ArrayList<>();
+    List<Integer> lines = new ArrayList<>();
     HostCallbacks callbacks =
         new HostCallbacks() {
           @Override
-          public void debugBreak() {
-            ScriptInstance instance = created.get();
-            observed.add(instance != null && instance.debugger().atBreakpoint());
+          public void debugBreak(long threadId, int currentLine) {
+            threadIds.add(threadId);
+            lines.add(currentLine);
           }
         };
-
-    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+    try (CompiledChunk chunk = compileLoopModule("debug/debugbreak");
         ScriptInstance instance =
             chunk.createInstance(
                 InstanceConfig.builder()
                     .maxMemoryBytes(64L * 1024 * 1024)
                     .hostCallbacks(callbacks)
                     .build())) {
-      created.set(instance);
-      assertFalse(instance.debugger().atBreakpoint());
-      assertEquals(2, instance.debugger().setBreakpoint("debug/atbreakpoint", 2).resolvedLine());
+      assertEquals(3, instance.debugger().setBreakpoint("debug/debugbreak", 3).resolvedLine());
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
 
-      assertInstanceOf(ExecutionResult.Paused.class, instance.execute());
-      assertFalse(instance.debugger().atBreakpoint());
-      assertFalse(observed.isEmpty());
-      assertTrue(observed.stream().allMatch(Boolean::booleanValue), observed::toString);
+      DebugThread paused = instance.debugger().pausedThread().orElseThrow();
+      assertEquals(List.of(3), lines, "the hook reported another line than the breakpoint's");
+      assertEquals(
+          List.of(paused.id()),
+          threadIds,
+          "the hook reported another thread identity than the paused coroutine's");
 
-      assertFalse(instance.debugger().atBreakpoint());
+      // The loop reaches the breakpoint again, so clearing it here is what lets the pause continue
+      // to the end; breakpoints can be changed while execution is paused.
+      instance.debugger().clearBreakpoints();
       assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());
-      assertTrue(observed.stream().allMatch(Boolean::booleanValue), observed::toString);
-      assertFalse(instance.debugger().atBreakpoint());
     }
+  }
+
+  private static CompiledChunk compileLoopModule(String module) {
+    var compilation =
+        LuauRuntime.compile(
+            module,
+            Map.of(
+                module,
+                """
+                return {
+                    run = function(): number
+                        local total = 0
+                        for i = 1, 3 do
+                            total += i
+                        end
+                        return total
+                    end,
+                }
+                """));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+    return compilation.chunk().orElseThrow();
   }
 
   @Test
@@ -207,10 +235,10 @@ class ScriptDebuggerTest {
       assertEquals(
           "Script instance is paused; use its debugger to resume or terminate",
           assertThrows(IllegalStateException.class, instance::initialize).getMessage());
-      assertEquals(
-          "Breakpoints cannot change while execution is paused",
-          assertThrows(IllegalStateException.class, () -> debugger.setBreakpoint("debug/main", 4))
-              .getMessage());
+      // A paused invocation keeps its coroutine, so a breakpoint can still be released while it
+      // waits.
+      debugger.removeBreakpoint(exactLine);
+      assertTrue(debugger.breakpoints().isEmpty(), debugger.breakpoints()::toString);
 
       var completed = assertInstanceOf(ExecutionResult.Completed.class, debugger.resume());
       assertTrue(completed.values().isEmpty());
@@ -223,8 +251,6 @@ class ScriptDebuggerTest {
           assertInstanceOf(
                   ExecutionResult.Completed.class, instance.invokeExport("value", List.of()))
               .values());
-      debugger.removeBreakpoint(exactLine);
-      assertTrue(debugger.breakpoints().isEmpty());
     }
   }
 
@@ -464,12 +490,18 @@ class ScriptDebuggerTest {
       assertNull(requestFailure.get());
       assertEquals(PauseInfo.Reason.REQUESTED, paused.pauseInfo().reason());
       assertFalse(paused.pauseInfo().stackFrames().isEmpty());
+      assertFalse(
+          instance.debugger().atBreakpoint(instance.debugger().pausedThread().orElseThrow()),
+          "a requested pause does not stand on a breakpoint instruction");
 
       var breakpointPause =
           assertInstanceOf(ExecutionResult.Paused.class, instance.debugger().resume());
       assertEquals(PauseInfo.Reason.BREAKPOINT, breakpointPause.pauseInfo().reason());
       assertEquals(
           new SourceLocation("debug/request-pause", 9), breakpointPause.pauseInfo().location());
+      assertTrue(
+          instance.debugger().atBreakpoint(instance.debugger().pausedThread().orElseThrow()),
+          "a pause a source breakpoint produced stands on a breakpoint instruction");
 
       var completed =
           assertInstanceOf(ExecutionResult.Completed.class, instance.debugger().resume());

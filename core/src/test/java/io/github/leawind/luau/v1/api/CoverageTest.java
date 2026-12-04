@@ -1,6 +1,5 @@
 package io.github.leawind.luau.v1.api;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -49,6 +48,8 @@ class CoverageTest {
 
       FunctionCoverage root = coverage.get(0);
       assertEquals(0, root.depth(), root::toString);
+      assertEquals(
+          -1, hitsAt(root, 0), "a line without a coverage instruction keeps upstream's -1");
       assertTrue(hitsAt(root, 9) > 0, root::toString);
       assertTrue(hitsAt(root, 10) > 0, root::toString);
 
@@ -78,7 +79,7 @@ class CoverageTest {
   }
 
   @Test
-  void reportsZeroWhenTheProgramHasNoCoverageInstrumentation() {
+  void reportsTheUpstreamSentinelForLinesWithoutCoverageInstrumentation() {
     var compilation = LuauRuntime.compile(MODULE, PROGRAM);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
@@ -90,8 +91,11 @@ class CoverageTest {
       assertEquals(2, coverage.size(), coverage::toString);
       for (FunctionCoverage function : coverage) {
         assertTrue(function.lineHits().length > 0, function::toString);
-        assertArrayEquals(
-            new int[function.lineHits().length], function.lineHits(), function::toString);
+        // Nothing was instrumented, so every line carries the -1 the VM reports for a line without
+        // a coverage instruction.
+        for (int hits : function.lineHits()) {
+          assertEquals(-1, hits, function::toString);
+        }
       }
     }
   }
@@ -155,10 +159,9 @@ class CoverageTest {
   }
 
   private static int hitsAt(FunctionCoverage function, int line) {
-    int index = line - function.lineDefined();
     assertTrue(
-        index >= 0 && index < function.lineHits().length,
+        line >= 0 && line < function.lineHits().length,
         () -> "line " + line + " is outside " + function);
-    return function.lineHits()[index];
+    return function.lineHits()[line];
   }
 }

@@ -104,7 +104,7 @@ public final class NativeResultDecoder {
         Arrays.stream(nativePause.stackFrames())
             .map(NativeResultDecoder::decodeStackFrame)
             .toList();
-    return new PauseInfo(reason, location, frames);
+    return new PauseInfo(reason, location, nativePause.stackDepth(), frames);
   }
 
   public static StackFrame decodeStackFrame(NativeStackFrame frame) {
