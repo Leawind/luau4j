@@ -141,18 +141,43 @@ public final class NativeResultDecoder {
   public static CompilationDiagnostic decodeDiagnostic(NativeCompilationDiagnostic diagnostic) {
     String moduleName = new String(diagnostic.moduleNameUtf8(), StandardCharsets.UTF_8);
     String message = new String(diagnostic.messageUtf8(), StandardCharsets.UTF_8);
+    byte[] codeUtf8 = diagnostic.codeUtf8();
+    Optional<String> code =
+        codeUtf8 == null
+            ? Optional.empty()
+            : Optional.of(new String(codeUtf8, StandardCharsets.UTF_8));
     SourceRange sourceRange =
         new SourceRange(
             diagnostic.startLine(),
             diagnostic.startColumn(),
             diagnostic.endLine(),
             diagnostic.endColumn());
-    return switch (diagnostic.stage()) {
-      case 0 -> CompilationDiagnostic.parseError(moduleName, message, sourceRange);
-      case 1 -> CompilationDiagnostic.typeError(moduleName, message, sourceRange);
+    return new CompilationDiagnostic(
+        decodeStage(diagnostic.stage()),
+        decodeSeverity(diagnostic.severity()),
+        code,
+        moduleName,
+        message,
+        sourceRange);
+  }
+
+  private static CompilationDiagnostic.Stage decodeStage(int stage) {
+    return switch (stage) {
+      case 0 -> CompilationDiagnostic.Stage.PARSE;
+      case 1 -> CompilationDiagnostic.Stage.TYPE;
+      case 2 -> CompilationDiagnostic.Stage.LINT;
+      case 3 -> CompilationDiagnostic.Stage.COMPILE;
+      case 4 -> CompilationDiagnostic.Stage.TIMEOUT;
+      default -> throw new LinkageError("Unknown native compilation diagnostic stage: " + stage);
+    };
+  }
+
+  private static CompilationDiagnostic.Severity decodeSeverity(int severity) {
+    return switch (severity) {
+      case 0 -> CompilationDiagnostic.Severity.ERROR;
+      case 1 -> CompilationDiagnostic.Severity.WARNING;
       default ->
-          throw new LinkageError(
-              "Unknown native compilation diagnostic stage: " + diagnostic.stage());
+          throw new LinkageError("Unknown native compilation diagnostic severity: " + severity);
     };
   }
 }

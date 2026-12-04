@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.leawind.luau.internal.loader.NativePlatform;
 import io.github.leawind.luau.v1.api.compile.CompilationDiagnostic;
-import io.github.leawind.luau.v1.api.compile.SourceRange;
+import io.github.leawind.luau.v1.api.compile.TypeCheckOptions;
 import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
@@ -27,10 +27,14 @@ import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 class LuauRuntimeTest {
+  /** The mode a check has to run in to report an annotated local that receives the wrong type. */
+  private static final TypeCheckOptions STRICT =
+      TypeCheckOptions.builder().mode(TypeCheckOptions.Mode.STRICT).build();
 
   /** Reads what the packaging recorded about the build, so expectations come from the artifact. */
   private static String packagedProperty(String key) {
@@ -87,54 +91,61 @@ class LuauRuntimeTest {
 
     assertFalse(compilation.successful());
     assertTrue(compilation.chunk().isEmpty());
-    assertFalse(compilation.diagnostics().isEmpty());
-    assertTrue(
-        compilation.diagnostics().stream()
-            .allMatch(diagnostic -> diagnostic.moduleName().equals("broken")));
-    assertTrue(
-        compilation.diagnostics().stream()
-            .allMatch(diagnostic -> diagnostic.stage() == CompilationDiagnostic.Stage.PARSE));
+    assertEquals(1, compilation.diagnostics().size());
+    CompilationDiagnostic diagnostic = compilation.diagnostics().get(0);
+    assertEquals("broken", diagnostic.moduleName());
+    assertEquals(CompilationDiagnostic.Stage.COMPILE, diagnostic.stage());
+    assertEquals(CompilationDiagnostic.Severity.ERROR, diagnostic.severity());
+    assertTrue(diagnostic.code().isEmpty());
+    assertEquals(1, diagnostic.sourceRange().startLine());
+    assertTrue(diagnostic.message().contains("Expected"), diagnostic::message);
   }
 
   @Test
   void reportsStructuredSourceRangeForTypeErrors() {
-    var compilation =
-        LuauRuntime.compile(
-            "typed-location",
-            """
-            local value: number = 1
-            local text: string = "wrong"
-            local wrong: number = text
-            return wrong
-            """);
+    String source =
+        """
+        local value: number = 1
+        local text: string = "wrong"
+        local wrong: number = text
+        return wrong
+        """;
 
-    assertFalse(compilation.successful());
-    CompilationDiagnostic diagnostic = compilation.diagnostics().get(0);
+    var check = LuauRuntime.typecheck("typed-location", source, STRICT);
+
+    assertFalse(check.successful());
+    CompilationDiagnostic diagnostic = check.diagnostics().get(0);
     assertEquals(CompilationDiagnostic.Stage.TYPE, diagnostic.stage());
+    assertEquals(Optional.of("TypeError"), diagnostic.code());
     assertEquals(3, diagnostic.sourceRange().startLine());
-    assertEquals(1, diagnostic.sourceRange().startColumn());
+    assertEquals(23, diagnostic.sourceRange().startColumn());
     assertEquals(3, diagnostic.sourceRange().endLine());
     assertEquals(27, diagnostic.sourceRange().endColumn());
+
+    // The check reports the error; the compilation of the same source still happens.
+    var compilation = LuauRuntime.compile("typed-location", source);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
   }
 
   @Test
   void diagnosticMessagesDoNotEmbedSourceLocations() {
-    var compilation =
-        LuauRuntime.compile(
+    var check =
+        LuauRuntime.typecheck(
             "typed-message",
             """
             local count: number = "not a number"
             return count
-            """);
+            """,
+            STRICT);
 
-    assertFalse(compilation.successful());
-    CompilationDiagnostic diagnostic = compilation.diagnostics().get(0);
+    assertFalse(check.successful());
+    CompilationDiagnostic diagnostic = check.diagnostics().get(0);
     assertFalse(diagnostic.message().matches("(?s)^\\d+:\\d+: .*"), diagnostic::message);
     assertEquals(1, diagnostic.sourceRange().startLine());
   }
 
   @Test
-  void reportsUnknownSourceRangeForCompileStageFailures() {
+  void reportsTheLineOfACompileStageFailure() {
     // Every local is used and initialized from a call the compiler cannot fold, so the chunk really
     // needs more registers than the 200 the compiler allows; unused locals are eliminated instead.
     StringBuilder source = new StringBuilder();
@@ -152,23 +163,53 @@ class LuauRuntimeTest {
     assertFalse(compilation.successful());
     CompilationDiagnostic diagnostic = compilation.diagnostics().get(0);
     assertEquals(CompilationDiagnostic.Stage.COMPILE, diagnostic.stage());
-    assertEquals(SourceRange.UNKNOWN, diagnostic.sourceRange());
+    // The compiler reports the last local as the place it ran out of registers.
+    assertEquals(201, diagnostic.sourceRange().startLine());
+    assertTrue(diagnostic.message().contains("Out of local registers"), diagnostic::message);
   }
 
   @Test
-  void rejectsStrictTypeErrorsBeforeBytecodeCompilation() {
+  void compilesSourceTheTypeCheckRejects() {
+    String source =
+        """
+        local count: number = "not a number"
+        return count
+        """;
+
+    var compilation = LuauRuntime.compile("typed", source);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, chunk.execute());
+      assertEquals(List.of(new LuauString("not a number")), completed.values());
+    }
+
+    var check = LuauRuntime.typecheck("typed", source, STRICT);
+    assertFalse(check.successful());
+    CompilationDiagnostic diagnostic = check.diagnostics().get(0);
+    assertEquals(CompilationDiagnostic.Stage.TYPE, diagnostic.stage());
+    assertTrue(diagnostic.message().contains("number"), diagnostic::message);
+  }
+
+  @Test
+  void compilesUnannotatedSourceWithoutACheck() {
     var compilation =
         LuauRuntime.compile(
-            "typed",
+            "unannotated",
             """
-            local count: number = "not a number"
-            return count
+            local state = {}
+            function state.add(left, right)
+                return left + right
+            end
+            state.missing = state.missing or 0
+            return state.add(40, 2)
             """);
 
-    assertFalse(compilation.successful());
-    assertEquals(CompilationDiagnostic.Stage.TYPE, compilation.diagnostics().get(0).stage());
-    assertTrue(compilation.diagnostics().get(0).message().contains("string"));
-    assertTrue(compilation.diagnostics().get(0).message().contains("number"));
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
+      assertEquals(
+          List.of(new LuauNumber(42)),
+          assertInstanceOf(ExecutionResult.Completed.class, chunk.execute()).values());
+    }
   }
 
   @Test
@@ -264,7 +305,6 @@ class LuauRuntimeTest {
         LuauRuntime.compile(
             "persistent",
             """
-            --!nocheck
             counter = (counter or 0) + 1
             return counter
             """);
@@ -386,7 +426,6 @@ class LuauRuntimeTest {
         LuauRuntime.compile(
             "structured-values",
             """
-            --!nocheck
             return {
                 echo = function(value)
                     return value
@@ -453,7 +492,6 @@ class LuauRuntimeTest {
     assertStructuredValueFailure(
         "invalid-key",
         """
-        --!nocheck
         return {run = function()
             return {[true] = "not allowed"}
         end}
@@ -462,7 +500,6 @@ class LuauRuntimeTest {
     assertStructuredValueFailure(
         "cyclic-table",
         """
-        --!nocheck
         return {run = function()
             local value = {}
             value.self = value
@@ -473,7 +510,6 @@ class LuauRuntimeTest {
     assertStructuredValueFailure(
         "invalid-utf8",
         """
-        --!nocheck
         return {run = function()
             return string.char(255)
         end}
@@ -487,7 +523,6 @@ class LuauRuntimeTest {
         LuauRuntime.compile(
             "deep-value",
             """
-            --!nocheck
             return {run = function()
                 local root = {}
                 local current = root
@@ -519,7 +554,6 @@ class LuauRuntimeTest {
         LuauRuntime.compile(
             "large-return-value",
             """
-            --!nocheck
             return {run = function()
                 return buffer.create(1024 * 1024 + 1)
             end}
@@ -544,7 +578,6 @@ class LuauRuntimeTest {
         LuauRuntime.compile(
             "input-limit",
             """
-            --!nocheck
             return {echo = function(value) return value end}
             """);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());

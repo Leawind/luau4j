@@ -331,6 +331,25 @@ void openSelectedLibraries(lua_State* state, uint32_t mask)
     }
 }
 
+/**
+ * Removes the global every unselected library would open from a type environment, so an analysis
+ * sees exactly the globals a VM configured with the same selection has. Upstream registers every
+ * builtin at once and has no per-library switch, so this is a name-based removal of the one global
+ * each library opens.
+ */
+void closeUnselectedLibraries(Luau::GlobalTypes& globals, uint32_t mask)
+{
+    for (const BuiltinLibrary& library : BUILTIN_LIBRARIES)
+    {
+        if (library.name == nullptr || library.name[0] == '\0' || (mask & library.bit) != 0)
+            continue;
+
+        Luau::AstName name = globals.globalNames.names->get(library.name);
+        if (name.value != nullptr)
+            globals.globalScope->bindings.erase(name);
+    }
+}
+
 struct MetatableEntry
 {
     jobject table = nullptr;
@@ -592,12 +611,13 @@ private:
     std::unordered_map<std::string, std::string> sources;
 };
 
-class StrictConfigResolver final : public Luau::ConfigResolver
+/** Hands the type checker the mode the embedding host chose for every module. */
+class ModeConfigResolver final : public Luau::ConfigResolver
 {
 public:
-    StrictConfigResolver()
+    explicit ModeConfigResolver(Luau::Mode mode)
     {
-        config.mode = Luau::Mode::Strict;
+        config.mode = mode;
     }
 
     const Luau::Config& getConfig(const Luau::ModuleName&, const Luau::TypeCheckLimits&) const override
@@ -647,6 +667,9 @@ struct JniSymbols
 
     jclass compilationDiagnostic = nullptr;
     jmethodID compilationDiagnosticConstructor = nullptr;
+
+    jclass compilationResult = nullptr;
+    jmethodID compilationResultConstructor = nullptr;
 
     jclass hostRegistry = nullptr;
     jmethodID hostRegistryExports = nullptr;
@@ -938,9 +961,18 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (symbols.compilationDiagnostic == nullptr)
         return false;
     const JniMethod compilationDiagnosticMethods[] = {
-        {"<init>", "(I[B[BIIII)V", &symbols.compilationDiagnosticConstructor},
+        {"<init>", "(II[B[B[BIIII)V", &symbols.compilationDiagnosticConstructor},
     };
     if (!resolveMethods(env, symbols.compilationDiagnostic, compilationDiagnosticMethods))
+        return false;
+
+    symbols.compilationResult = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeCompilationResult");
+    if (symbols.compilationResult == nullptr)
+        return false;
+    const JniMethod compilationResultMethods[] = {
+        {"<init>", "([B[B)V", &symbols.compilationResultConstructor},
+    };
+    if (!resolveMethods(env, symbols.compilationResult, compilationResultMethods))
         return false;
 
     symbols.hostRegistry = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeHostRegistry");
@@ -3546,9 +3578,24 @@ jobject executeChunk(
     finishExecutionSegment(context);
     return finishExecution(env, instance, executionStatus, captureExports);
 }
+/** Stages a diagnostic can carry; the Java enum mirrors these ids. */
+constexpr int DIAGNOSTIC_PARSE = 0;
+constexpr int DIAGNOSTIC_TYPE = 1;
+constexpr int DIAGNOSTIC_LINT = 2;
+constexpr int DIAGNOSTIC_COMPILE = 3;
+constexpr int DIAGNOSTIC_TIMEOUT = 4;
+
+/** Severities a diagnostic can carry; the Java enum mirrors these ids. */
+constexpr int DIAGNOSTIC_ERROR = 0;
+constexpr int DIAGNOSTIC_WARNING = 1;
+
 struct CompilationDiagnosticData
 {
-    int stage = 1;
+    int stage = DIAGNOSTIC_TYPE;
+    int severity = DIAGNOSTIC_ERROR;
+    // The upstream identifier: the error name the analyzer reports, or the lint warning name. Empty
+    // when the stage has no upstream name of its own.
+    std::optional<std::string> code;
     std::string moduleName;
     std::string message;
     int startLine = 0;
@@ -3569,10 +3616,13 @@ jobjectArray newCompilationDiagnosticArray(JNIEnv* env, const std::vector<Compil
 
     for (size_t index = 0; index < diagnostics.size(); ++index)
     {
+        jbyteArray code = diagnostics[index].code ? newByteArray(env, *diagnostics[index].code) : nullptr;
         jbyteArray moduleName = newByteArray(env, diagnostics[index].moduleName);
         jbyteArray message = newByteArray(env, diagnostics[index].message);
         if (moduleName == nullptr || message == nullptr)
         {
+            if (code != nullptr)
+                env->DeleteLocalRef(code);
             if (moduleName != nullptr)
                 env->DeleteLocalRef(moduleName);
             if (message != nullptr)
@@ -3584,6 +3634,8 @@ jobjectArray newCompilationDiagnosticArray(JNIEnv* env, const std::vector<Compil
             symbols->compilationDiagnostic,
             symbols->compilationDiagnosticConstructor,
             static_cast<jint>(diagnostics[index].stage),
+            static_cast<jint>(diagnostics[index].severity),
+            code,
             moduleName,
             message,
             static_cast<jint>(diagnostics[index].startLine),
@@ -3591,6 +3643,8 @@ jobjectArray newCompilationDiagnosticArray(JNIEnv* env, const std::vector<Compil
             static_cast<jint>(diagnostics[index].endLine),
             static_cast<jint>(diagnostics[index].endColumn)
         );
+        if (code != nullptr)
+            env->DeleteLocalRef(code);
         env->DeleteLocalRef(moduleName);
         env->DeleteLocalRef(message);
         if (diagnostic == nullptr)
@@ -3607,6 +3661,76 @@ jobjectArray newCompilationDiagnosticArray(JNIEnv* env, const std::vector<Compil
         }
     }
     return result;
+}
+
+/**
+ * Wraps one compilation outcome. The bytecode and the error text the compiler wrote exclude each
+ * other, so a source the compiler rejects travels back as data and only a broken native boundary
+ * throws.
+ */
+jobject newCompilationResult(JNIEnv* env, jbyteArray bytecode, jbyteArray errorText)
+{
+    const JniSymbols* symbols = jniSymbols(env);
+    if (symbols == nullptr)
+    {
+        if (bytecode != nullptr)
+            env->DeleteLocalRef(bytecode);
+        if (errorText != nullptr)
+            env->DeleteLocalRef(errorText);
+        return nullptr;
+    }
+    jobject result = env->NewObject(symbols->compilationResult, symbols->compilationResultConstructor, bytecode, errorText);
+    if (bytecode != nullptr)
+        env->DeleteLocalRef(bytecode);
+    if (errorText != nullptr)
+        env->DeleteLocalRef(errorText);
+    return result;
+}
+
+/** Builds a diagnostic from an upstream location, which is zero-based and right-open. */
+CompilationDiagnosticData locationDiagnostic(
+    int stage,
+    int severity,
+    const char* code,
+    std::string moduleName,
+    std::string message,
+    const Luau::Location& location
+)
+{
+    CompilationDiagnosticData diagnostic;
+    diagnostic.stage = stage;
+    diagnostic.severity = severity;
+    if (code != nullptr)
+        diagnostic.code = code;
+    diagnostic.moduleName = std::move(moduleName);
+    diagnostic.message = std::move(message);
+    diagnostic.startLine = static_cast<int>(location.begin.line + 1);
+    diagnostic.startColumn = static_cast<int>(location.begin.column + 1);
+    diagnostic.endLine = static_cast<int>(location.end.line + 1);
+    diagnostic.endColumn = static_cast<int>(location.end.column + 1);
+    return diagnostic;
+}
+
+/** Builds a diagnostic from one lint warning; its name is the upstream code of that warning. */
+CompilationDiagnosticData lintDiagnostic(int severity, std::string moduleName, const Luau::LintWarning& warning)
+{
+    return locationDiagnostic(
+        DIAGNOSTIC_LINT, severity, Luau::LintWarning::getName(warning.code), std::move(moduleName), warning.text, warning.location
+    );
+}
+
+/** Appends a diagnostic unless the same one was already reported while checking another module. */
+void addCompilationDiagnostic(
+    std::vector<CompilationDiagnosticData>& diagnostics,
+    std::unordered_set<std::string>& seen,
+    CompilationDiagnosticData diagnostic
+)
+{
+    std::string key = std::to_string(diagnostic.stage) + "\n" + std::to_string(diagnostic.severity) + "\n" + diagnostic.code.value_or("") + "\n" +
+                      diagnostic.moduleName + "\n" + std::to_string(diagnostic.startLine) + ":" + std::to_string(diagnostic.startColumn) + "-" +
+                      std::to_string(diagnostic.endLine) + ":" + std::to_string(diagnostic.endColumn) + "\n" + diagnostic.message;
+    if (seen.insert(std::move(key)).second)
+        diagnostics.push_back(std::move(diagnostic));
 }
 
 bool readUtf8ArrayList(JNIEnv* env, jobjectArray values, const char* label, std::vector<std::string>& output)
@@ -3673,6 +3797,10 @@ struct HostTypeAlias
 {
     std::string name;
     std::string declaration;
+    // The host module that declared it and where, so a name that loses to another declaration can
+    // be reported at its own location.
+    std::string moduleName;
+    Luau::Location location;
 };
 
 /**
@@ -3680,7 +3808,7 @@ struct HostTypeAlias
  * type checker loads cannot require anything, so the aliases are inlined instead; a private alias
  * has to come along because an exported one may refer to it.
  */
-std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source)
+std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source, const std::string& moduleName)
 {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
@@ -3715,93 +3843,128 @@ std::vector<HostTypeAlias> collectHostTypeAliases(const std::string& source)
         std::string declaration = source.substr(begin, end - begin);
         if (alias->exported && declaration.compare(0, 6, "export") == 0)
             declaration.erase(0, 6);
-        aliases.push_back({alias->name.value, std::move(declaration)});
+        aliases.push_back({alias->name.value, std::move(declaration), moduleName, alias->location});
     }
     return aliases;
 }
 
-std::string describeDefinitionFailure(const Luau::LoadDefinitionFileResult& result)
+/** Appends one diagnostic per error a definition file reported, keeping its own location. */
+void appendDefinitionErrors(
+    const Luau::LoadDefinitionFileResult& result,
+    const std::string& definitionName,
+    const std::string& globalName,
+    std::vector<CompilationDiagnosticData>& diagnostics
+)
 {
-    std::string message;
-    size_t reported = 0;
-    auto append = [&](const std::string& text)
-    {
-        if (reported >= 3)
-            return;
-        if (!message.empty())
-            message += "; ";
-        message += text;
-        ++reported;
-    };
-
+    const size_t before = diagnostics.size();
     for (const Luau::ParseError& error : result.parseResult.errors)
-        append(error.getMessage());
+    {
+        diagnostics.push_back(
+            locationDiagnostic(DIAGNOSTIC_PARSE, DIAGNOSTIC_ERROR, "SyntaxError", definitionName, error.getMessage(), error.getLocation())
+        );
+    }
     if (result.module != nullptr)
     {
         for (const Luau::TypeError& error : result.module->errors)
-            append(Luau::toString(error));
+        {
+            const bool syntax = Luau::get<Luau::SyntaxError>(error) != nullptr;
+            diagnostics.push_back(locationDiagnostic(
+                syntax ? DIAGNOSTIC_PARSE : DIAGNOSTIC_TYPE,
+                DIAGNOSTIC_ERROR,
+                syntax ? "SyntaxError" : "TypeError",
+                definitionName,
+                Luau::toString(error, Luau::TypeErrorToStringOptions{}),
+                error.location
+            ));
+        }
     }
-    return message.empty() ? "unknown declaration error" : message;
+    if (diagnostics.size() == before)
+    {
+        CompilationDiagnosticData diagnostic;
+        diagnostic.stage = DIAGNOSTIC_TYPE;
+        diagnostic.severity = DIAGNOSTIC_ERROR;
+        diagnostic.moduleName = definitionName;
+        diagnostic.message = "The declaration of global '" + globalName + "' could not be loaded";
+        diagnostics.push_back(std::move(diagnostic));
+    }
 }
 
 /**
  * Declares the host's globals to the type checker. Each global is loaded as a definition file that
  * carries the host type aliases and declares the global with the contract's type expression; the
  * values themselves are pushed into each VM separately.
+ *
+ * <p>Returns whether every global was declared. A declaration that fails reports the errors the
+ * definition file produced, each with the location inside that file.
  */
 bool declareHostGlobals(
     Luau::Frontend& frontend,
     const std::vector<std::vector<HostTypeAlias>>& hostTypeAliases,
     const std::vector<std::string>& globalNames,
     const std::vector<std::string>& globalTypeExprs,
-    const std::string& rootModuleName,
     std::vector<CompilationDiagnosticData>& diagnostics
 )
 {
     // A host type that would shadow a builtin such as `string` is left to the builtin, so the type
-    // expressions of every global keep their usual meaning. The first module to declare a name
-    // owns it.
+    // expressions of every global keep their usual meaning, and the first module to declare a name
+    // owns it. Both decisions are the host's to make, so a name that loses gets a warning at the
+    // location it was declared.
     std::string typeAliases;
     std::unordered_set<std::string> declaredNames{"__host_global"};
     for (const std::vector<HostTypeAlias>& moduleAliases : hostTypeAliases)
     {
         for (const HostTypeAlias& alias : moduleAliases)
         {
-            if (frontend.globals.globalScope->exportedTypeBindings.count(alias.name) != 0)
+            const bool builtin = frontend.globals.globalScope->exportedTypeBindings.count(alias.name) != 0;
+            if (builtin || !declaredNames.insert(alias.name).second)
+            {
+                diagnostics.push_back(locationDiagnostic(
+                    DIAGNOSTIC_TYPE,
+                    DIAGNOSTIC_WARNING,
+                    nullptr,
+                    alias.moduleName,
+                    "The type alias '" + alias.name + "' is ignored: " +
+                        (builtin ? "a builtin type of that name is used instead" : "an earlier host module already declares that name"),
+                    alias.location
+                ));
                 continue;
-            if (!declaredNames.insert(alias.name).second)
-                continue;
+            }
             typeAliases += alias.declaration;
             typeAliases += "\n";
         }
     }
 
+    const size_t errorsBefore = diagnostics.size();
     for (size_t index = 0; index < globalNames.size(); ++index)
     {
-        std::string definition = typeAliases;
+        // The aliases only have to be loaded once: they enter the global scope, where the later
+        // definition files resolve them.
+        std::string definition = index == 0 ? typeAliases : std::string();
         definition += "type __host_global = " + globalTypeExprs[index] + "\n";
         if (isLuauIdentifier(globalNames[index]))
             definition += "declare " + globalNames[index] + ": __host_global\n";
 
+        const std::string definitionName = "@host-global/" + globalNames[index];
         Luau::LoadDefinitionFileResult result = frontend.loadDefinitionFile(
             frontend.globals,
             frontend.globals.globalScope,
             definition,
-            "@host-global/" + globalNames[index],
+            definitionName,
             /* captureComments */ false,
             /* typeCheckForAutocomplete */ false
         );
         if (result.success)
             continue;
 
-        CompilationDiagnosticData diagnostic;
-        diagnostic.stage = 1;
-        diagnostic.moduleName = rootModuleName;
-        diagnostic.message = "Global " + globalNames[index] + " cannot be declared: " + describeDefinitionFailure(result);
-        diagnostics.push_back(std::move(diagnostic));
+        appendDefinitionErrors(result, definitionName, globalNames[index], diagnostics);
     }
 
-    return diagnostics.empty();
+    for (size_t index = errorsBefore; index < diagnostics.size(); ++index)
+    {
+        if (diagnostics[index].severity == DIAGNOSTIC_ERROR)
+            return false;
+    }
+    return true;
 }
 
 /**
@@ -4187,6 +4350,9 @@ struct CompileCallbackContext
     jobject constantCallback = nullptr;
     jthrowable pendingException = nullptr;
     bool exceptionPending = false;
+    // The constant of the callback that is running right now. Upstream hands the callback a
+    // pointer to storage that dies with the call, so a handle is only usable while it is this one.
+    lua_CompileConstant* activeConstant = nullptr;
     std::deque<std::string> ownedStrings;
 };
 
@@ -4300,7 +4466,9 @@ void libraryMemberConstantCallback(const char* library, const char* member, lua_
         return;
     }
 
+    context->activeConstant = constant;
     env->CallVoidMethod(context->constantCallback, symbols->libraryMemberConstantApply, libraryName, memberName, constantObject);
+    context->activeConstant = nullptr;
     env->DeleteLocalRef(constantObject);
     env->DeleteLocalRef(libraryName);
     env->DeleteLocalRef(memberName);
@@ -4309,7 +4477,7 @@ void libraryMemberConstantCallback(const char* library, const char* member, lua_
 }
 
 /** Runs luau_compile with one option set and validates the bytecode it produced. */
-jbyteArray compileSource(
+jobject compileSource(
     JNIEnv* env,
     const std::string& chunk,
     const std::string& source,
@@ -4338,10 +4506,20 @@ jbyteArray compileSource(
         return nullptr;
     }
 
-    if (bytecode == nullptr)
+    if (bytecode == nullptr || bytecodeSize == 0)
     {
         throwNativeException(env, "Luau compiler returned no bytecode");
         return nullptr;
+    }
+
+    // luau_compile reports a failed compilation as a zero version byte followed by its own error
+    // text; handing that text back unchanged keeps the diagnostic in the form the compiler wrote.
+    if (static_cast<unsigned char>(bytecode.get()[0]) == 0)
+    {
+        jbyteArray errorText = newByteArray(env, std::string_view(bytecode.get() + 1, bytecodeSize - 1));
+        if (errorText == nullptr)
+            return nullptr;
+        return newCompilationResult(env, nullptr, errorText);
     }
 
     LuaStatePtr validationState(luaL_newstate());
@@ -4351,7 +4529,10 @@ jbyteArray compileSource(
         return nullptr;
     }
 
-    const int loadStatus = luau_load(validationState.get(), chunk.c_str(), bytecode.get(), bytecodeSize, 0);
+    // The "=" prefix makes the chunk name explicit, so a load failure names the module instead of
+    // wrapping it in the [string "..."] form luaO_chunkid uses for a literal chunk.
+    const std::string validationChunk = "=" + chunk;
+    const int loadStatus = luau_load(validationState.get(), validationChunk.c_str(), bytecode.get(), bytecodeSize, 0);
     if (loadStatus != LUA_OK)
     {
         throwNativeException(env, luaError(validationState.get()));
@@ -4362,7 +4543,7 @@ jbyteArray compileSource(
     if (result == nullptr)
         return nullptr;
     env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytecodeSize), reinterpret_cast<const jbyte*>(bytecode.get()));
-    return result;
+    return newCompilationResult(env, result, nullptr);
 }
 
 // -----------------------------------------------------------------------------------------------
@@ -5083,7 +5264,7 @@ extern "C"
         return env->NewStringUTF(LUAU_UPSTREAM_COMMIT);
     }
 
-    jbyteArray compileImpl(
+    jobject compileImpl(
         JNIEnv* env,
         jclass,
         jbyteArray chunkNameUtf8,
@@ -5150,22 +5331,11 @@ extern "C"
         return compileSource(env, chunk, source, options, &callbacks);
     }
 
-    /** Entry point of the ABI version 1 surface: the default options and no callbacks. */
-    jbyteArray compileDefaultImpl(JNIEnv* env, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
-    {
-        using namespace leawind::luau;
-
-        const std::string chunk = getUtf8Bytes(env, chunkNameUtf8);
-        const std::string source = getUtf8Bytes(env, sourceUtf8);
-        if (env->ExceptionCheck())
-            return nullptr;
-
-        lua_CompileOptions options{};
-        options.optimizationLevel = 1;
-        options.debugLevel = 2;
-        return compileSource(env, chunk, source, options, nullptr);
-    }
-
+    /**
+     * Runs the upstream analysis front end over the program the host hands in. The mode, solver,
+     * lint, time limit and library selection all come from the caller, so this is the analysis
+     * alone: it returns diagnostics and never compiles or executes anything.
+     */
     jobjectArray typecheckImpl(
         JNIEnv* env,
         jclass,
@@ -5173,11 +5343,25 @@ extern "C"
         jobjectArray moduleNamesUtf8,
         jobjectArray sourcesUtf8,
         jobjectArray hostModuleNamesUtf8,
+        jobjectArray hostModuleDeclarationsUtf8,
         jobjectArray globalNamesUtf8,
-        jobjectArray globalTypeExprsUtf8
+        jobjectArray globalTypeExprsUtf8,
+        jint mode,
+        jint solverMode,
+        jboolean runLintChecks,
+        jdouble moduleTimeLimitSeconds,
+        jboolean applyInternalLimitScaling,
+        jint libraryMask
     )
     {
         using namespace leawind::luau;
+
+        if (mode < 0 || mode > 2 || solverMode < 0 || solverMode > 1 || moduleTimeLimitSeconds < 0.0 ||
+            (static_cast<uint32_t>(libraryMask) & ~ALL_BUILTIN_LIBRARIES) != 0)
+        {
+            throwNativeException(env, "Native type check options are invalid");
+            return nullptr;
+        }
 
         const std::string rootModuleName = getUtf8Bytes(env, rootModuleNameUtf8);
         std::unordered_map<std::string, std::string> sources;
@@ -5191,12 +5375,19 @@ extern "C"
         }
 
         std::vector<std::string> hostModuleNames;
+        std::vector<std::string> hostModuleDeclarations;
         std::vector<std::string> globalNames;
         std::vector<std::string> globalTypeExprs;
         if (!readUtf8ArrayList(env, hostModuleNamesUtf8, "host module names", hostModuleNames) ||
+            !readUtf8ArrayList(env, hostModuleDeclarationsUtf8, "host module declarations", hostModuleDeclarations) ||
             !readUtf8ArrayList(env, globalNamesUtf8, "global names", globalNames) ||
             !readUtf8ArrayList(env, globalTypeExprsUtf8, "global type expressions", globalTypeExprs))
             return nullptr;
+        if (hostModuleNames.size() != hostModuleDeclarations.size())
+        {
+            throwNativeException(env, "Native host module name and declaration counts must match");
+            return nullptr;
+        }
         if (globalNames.size() != globalTypeExprs.size())
         {
             throwNativeException(env, "Native global name and type expression counts must match");
@@ -5206,34 +5397,41 @@ extern "C"
         std::vector<std::vector<HostTypeAlias>> hostTypeAliases(hostModuleNames.size());
         for (size_t index = 0; index < hostModuleNames.size(); ++index)
         {
-            const auto declaration = sources.find(hostModuleNames[index]);
-            if (declaration != sources.end())
-                hostTypeAliases[index] = collectHostTypeAliases(declaration->second);
+            if (!sources.emplace(hostModuleNames[index], hostModuleDeclarations[index]).second)
+            {
+                throwNativeException(env, "Native host and source modules must not share a name");
+                return nullptr;
+            }
+            hostTypeAliases[index] = collectHostTypeAliases(hostModuleDeclarations[index], hostModuleNames[index]);
         }
 
         InMemorySourceResolver fileResolver(std::move(sources));
-        StrictConfigResolver configResolver;
+        ModeConfigResolver configResolver(static_cast<Luau::Mode>(mode));
+
         Luau::FrontendOptions options;
         options.retainFullTypeGraphs = false;
-        options.runLintChecks = false;
-        options.moduleTimeLimitSec = 2.0;
-        options.applyInternalLimitScaling = true;
+        options.runLintChecks = runLintChecks != JNI_FALSE;
+        if (moduleTimeLimitSeconds > 0.0)
+            options.moduleTimeLimitSec = moduleTimeLimitSeconds;
+        options.applyInternalLimitScaling = applyInternalLimitScaling != JNI_FALSE;
 
-        // The solver mode used to come from a flag that defaulted to the old solver; naming it
-        // keeps the diagnostics of this library unchanged across the Luau version bump.
-        Luau::Frontend frontend(Luau::SolverMode::Old, &fileResolver, &configResolver, options);
+        Luau::Frontend frontend(static_cast<Luau::SolverMode>(solverMode), &fileResolver, &configResolver, options);
         Luau::registerBuiltinGlobals(frontend, frontend.globals);
 
+        // A VM opens only the libraries its configuration selects, so the environment the scripts
+        // are checked against declares the same globals and no others.
+        closeUnselectedLibraries(frontend.globals, static_cast<uint32_t>(libraryMask));
+
         std::vector<CompilationDiagnosticData> diagnostics;
+        std::unordered_set<std::string> seen;
 
         // The contract's global types are declared before the script modules are checked, so every
         // module sees them; the values are pushed into each VM separately.
-        if (!globalTypeExprs.empty() && !declareHostGlobals(frontend, hostTypeAliases, globalNames, globalTypeExprs, rootModuleName, diagnostics))
+        if (!globalTypeExprs.empty() && !declareHostGlobals(frontend, hostTypeAliases, globalNames, globalTypeExprs, diagnostics))
             return newCompilationDiagnosticArray(env, diagnostics);
 
         Luau::freeze(frontend.globals.globalTypes);
 
-        std::unordered_set<std::string> seenDiagnostics;
         std::vector<std::string> namesToCheck;
         namesToCheck.reserve(orderedNames.size());
         namesToCheck.push_back(rootModuleName);
@@ -5246,29 +5444,38 @@ extern "C"
         for (const std::string& checkedName : namesToCheck)
         {
             Luau::CheckResult checkResult = frontend.check(checkedName);
+            const std::string humanReadableName = fileResolver.getHumanReadableModuleName(checkedName);
+
             for (const Luau::TypeError& error : checkResult.errors)
             {
-                const Luau::Location& location = error.location;
-                const int stage = Luau::get<Luau::SyntaxError>(error) == nullptr ? 1 : 0;
-                const std::string moduleName = error.moduleName.empty() ? checkedName : error.moduleName;
-                const std::string message = Luau::toString(error, Luau::TypeErrorToStringOptions{&fileResolver});
-                // Luau locations are zero-based; zero means unknown in the Java API.
-                const int startLine = static_cast<int>(location.begin.line + 1);
-                const int startColumn = static_cast<int>(location.begin.column + 1);
-                const int endLine = static_cast<int>(location.end.line + 1);
-                const int endColumn = static_cast<int>(location.end.column + 1);
-                const std::string key = std::to_string(stage) + "\n" + moduleName + "\n" + std::to_string(startLine) + ":" +
-                                        std::to_string(startColumn) + "-" + std::to_string(endLine) + ":" + std::to_string(endColumn) + "\n" +
-                                        message;
-                if (seenDiagnostics.insert(key).second)
-                    diagnostics.push_back({stage, moduleName, message, startLine, startColumn, endLine, endColumn});
+                const bool syntax = Luau::get<Luau::SyntaxError>(error) != nullptr;
+                addCompilationDiagnostic(
+                    diagnostics,
+                    seen,
+                    locationDiagnostic(
+                        syntax ? DIAGNOSTIC_PARSE : DIAGNOSTIC_TYPE,
+                        DIAGNOSTIC_ERROR,
+                        syntax ? "SyntaxError" : "TypeError",
+                        error.moduleName.empty() ? checkedName : error.moduleName,
+                        Luau::toString(error, Luau::TypeErrorToStringOptions{&fileResolver}),
+                        error.location
+                    )
+                );
             }
+
+            for (const Luau::LintWarning& warning : checkResult.lintResult.errors)
+                addCompilationDiagnostic(diagnostics, seen, lintDiagnostic(DIAGNOSTIC_ERROR, humanReadableName, warning));
+            for (const Luau::LintWarning& warning : checkResult.lintResult.warnings)
+                addCompilationDiagnostic(diagnostics, seen, lintDiagnostic(DIAGNOSTIC_WARNING, humanReadableName, warning));
+
             for (const Luau::ModuleName& timedOutModule : checkResult.timeoutHits)
             {
-                const std::string message = "Type checking timed out for module " + timedOutModule;
-                const std::string key = "1\n" + timedOutModule + "\n" + message;
-                if (seenDiagnostics.insert(key).second)
-                    diagnostics.push_back({1, timedOutModule, message});
+                CompilationDiagnosticData diagnostic;
+                diagnostic.stage = DIAGNOSTIC_TIMEOUT;
+                diagnostic.severity = DIAGNOSTIC_ERROR;
+                diagnostic.moduleName = timedOutModule;
+                diagnostic.message = "Type checking of module '" + timedOutModule + "' did not finish within the configured time limit";
+                addCompilationDiagnostic(diagnostics, seen, std::move(diagnostic));
             }
         }
 
@@ -6115,20 +6322,7 @@ extern "C"
         return terminatePausedExecution(env, *instance, "Luau execution was terminated while paused");
     }
 
-    JNIEXPORT jbyteArray JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_compile(JNIEnv* env, jclass, jbyteArray chunkNameUtf8, jbyteArray sourceUtf8)
-    {
-        using namespace leawind::luau;
-        return guardNativeCall<jbyteArray>(
-            env,
-            [&]()
-            {
-                return compileDefaultImpl(env, chunkNameUtf8, sourceUtf8);
-            }
-        );
-    }
-
-    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_compileWithOptions(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_compileWithOptions(
         JNIEnv* env,
         jclass bindingClass,
         jbyteArray chunkNameUtf8,
@@ -6150,7 +6344,7 @@ extern "C"
     )
     {
         using namespace leawind::luau;
-        return guardNativeCall<jbyteArray>(
+        return guardNativeCall<jobject>(
             env,
             [&]()
             {
@@ -6185,8 +6379,15 @@ extern "C"
         jobjectArray moduleNamesUtf8,
         jobjectArray sourcesUtf8,
         jobjectArray hostModuleNamesUtf8,
+        jobjectArray hostModuleDeclarationsUtf8,
         jobjectArray globalNamesUtf8,
-        jobjectArray globalTypeExprsUtf8
+        jobjectArray globalTypeExprsUtf8,
+        jint mode,
+        jint solverMode,
+        jboolean runLintChecks,
+        jdouble moduleTimeLimitSeconds,
+        jboolean applyInternalLimitScaling,
+        jint libraryMask
     )
     {
         using namespace leawind::luau;
@@ -6195,7 +6396,21 @@ extern "C"
             [&]()
             {
                 return typecheckImpl(
-                    env, bindingClass, rootModuleNameUtf8, moduleNamesUtf8, sourcesUtf8, hostModuleNamesUtf8, globalNamesUtf8, globalTypeExprsUtf8
+                    env,
+                    bindingClass,
+                    rootModuleNameUtf8,
+                    moduleNamesUtf8,
+                    sourcesUtf8,
+                    hostModuleNamesUtf8,
+                    hostModuleDeclarationsUtf8,
+                    globalNamesUtf8,
+                    globalTypeExprsUtf8,
+                    mode,
+                    solverMode,
+                    runLintChecks,
+                    moduleTimeLimitSeconds,
+                    applyInternalLimitScaling,
+                    libraryMask
                 );
             }
         );
@@ -6495,7 +6710,15 @@ extern "C"
             throwIllegalStateException(env, "Compile constant handle is null");
             return nullptr;
         }
-        return reinterpret_cast<lua_CompileConstant*>(static_cast<intptr_t>(constantHandle));
+        // Upstream passes a pointer to storage owned by the compiler call, so a handle that was
+        // saved from an earlier callback points at a stack slot the compiler has left.
+        auto* constant = reinterpret_cast<lua_CompileConstant*>(static_cast<intptr_t>(constantHandle));
+        if (constant != activeCompileCallbacks->activeConstant)
+        {
+            throwIllegalStateException(env, "A compile constant is only valid while the callback it was passed to runs");
+            return nullptr;
+        }
+        return constant;
     }
 
     JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantNil(JNIEnv* env, jclass, jlong constantHandle)
@@ -6552,7 +6775,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantString(JNIEnv* env, jclass, jlong constantHandle, jbyteArray valueUtf8)
+    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantString(JNIEnv* env, jclass, jlong constantHandle, jbyteArray valueBytes)
     {
         using namespace leawind::luau;
 
@@ -6560,7 +6783,9 @@ extern "C"
         if (constant == nullptr)
             return;
 
-        std::string value = getUtf8Bytes(env, valueUtf8);
+        // The setter takes a length, so the value is passed through unchanged: it may carry any
+        // byte, including NUL and sequences that are not UTF-8.
+        std::string value = getUtf8Bytes(env, valueBytes);
         if (env->ExceptionCheck())
             return;
         activeCompileCallbacks->ownedStrings.push_back(std::move(value));

@@ -75,7 +75,7 @@ var api = LuauTable.of("emit", (HostFunction) (context, arguments) -> {
 var config = new InstanceConfig(64L << 20, Map.of("api", api));
 ```
 
-The types of those globals are declared by the contract the program is compiled with, and a host module exports host tables to `require`.
+A host contract declares the types of those globals for `LuauRuntime.typecheck`, which is a separate step from compiling, and a host module exports host tables to `require`.
 A global that names a standard library closes that library for the instance.
 
 ## Limits and outcomes

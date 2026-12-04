@@ -126,7 +126,6 @@ class LuauVectorTest {
     try (CompiledChunk chunk =
             compile(
                 """
-                --!nocheck
                 return {
                     echo = function(value) return value end,
                     values = function()

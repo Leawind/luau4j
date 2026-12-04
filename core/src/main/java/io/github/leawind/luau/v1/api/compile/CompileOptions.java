@@ -21,7 +21,7 @@ import java.util.Optional;
  *     that harm debuggability such as inlining; default 1
  * @param debugLevel 0 emits no debug information, 1 emits line information and function names,
  *     which is enough for backtraces, 2 also emits local and upvalue names, which the debugger
- *     needs; default 2, while upstream defaults to 1
+ *     needs; default 1, the upstream default, so a program that is to be debugged asks for 2
  * @param typeInfoLevel 0 emits type information for modules that are compiled ahead of time, 1 for
  *     every module; used to guide native code generation and invisible to the interpreter; default
  *     0
@@ -62,11 +62,7 @@ public record CompileOptions(
     Optional<LibraryMemberTypeCallback> libraryMemberTypeCallback,
     Optional<LibraryMemberConstantCallback> libraryMemberConstantCallback,
     List<String> disabledBuiltins) {
-  /**
-   * The options of the {@code compile} overloads that take none: the upstream defaults except
-   * {@code debugLevel}, which is 2 instead of the upstream 1 because the built-in debugger reads
-   * local and upvalue names.
-   */
+  /** The options of the {@code compile} overloads that take none: the upstream defaults. */
   public static final CompileOptions DEFAULT = builder().build();
 
   /** Rejects null components, NUL characters and NUL among a list entry. */
@@ -113,7 +109,7 @@ public record CompileOptions(
   /** Builds a {@link CompileOptions} one option at a time, starting at {@link #DEFAULT}. */
   public static final class Builder {
     private int optimizationLevel = 1;
-    private int debugLevel = 2;
+    private int debugLevel = 1;
     private int typeInfoLevel;
     private int coverageLevel;
     private Optional<String> vectorLib = Optional.empty();

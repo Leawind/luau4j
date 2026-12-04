@@ -6,7 +6,12 @@ package io.github.leawind.luau.v1.api.compile;
  * <p>The compiler calls this for a {@code library.member} expression it cannot resolve itself when
  * the compilation enables type information, and the returned value is recorded in the emitted type
  * tables for native code generation. The ids are the upstream {@code LuauBytecodeType} values, so
- * the constants on this interface are the ones a member can return.
+ * the constants on this interface are exactly the values a member can return.
+ *
+ * <p>A class or object type is a tagged userdata type: the id is {@link
+ * #LBC_TYPE_TAGGED_USERDATA_BASE} plus the tag of the userdata, and {@link #LBC_TYPE_OPTIONAL_BIT}
+ * is added when the member may be nil. {@link #LBC_TYPE_CLASS} and {@link #LBC_TYPE_OBJECT} are the
+ * untagged forms of the same two kinds.
  *
  * <p>The callback runs on the thread that compiles, may be called many times for one compilation
  * and must return {@link #LBC_TYPE_ANY} for a member it does not know. A callback that throws
@@ -44,8 +49,29 @@ public interface LibraryMemberTypeCallback {
   /** {@code LBC_TYPE_BUFFER}: the member is a buffer. */
   int LBC_TYPE_BUFFER = 9;
 
+  /** {@code LBC_TYPE_INTEGER_DEPRECATED}: integers are no longer supported upstream. */
+  int LBC_TYPE_INTEGER_DEPRECATED = 10;
+
+  /** {@code LBC_TYPE_CLASS}: the member is an untagged userdata class. */
+  int LBC_TYPE_CLASS = 11;
+
+  /** {@code LBC_TYPE_OBJECT}: the member is an untagged userdata object. */
+  int LBC_TYPE_OBJECT = 12;
+
   /** {@code LBC_TYPE_ANY}: the member type is not known, which is the default answer. */
   int LBC_TYPE_ANY = 15;
+
+  /** {@code LBC_TYPE_TAGGED_USERDATA_BASE}: the lowest tagged userdata type id. */
+  int LBC_TYPE_TAGGED_USERDATA_BASE = 64;
+
+  /** {@code LBC_TYPE_TAGGED_USERDATA_END}: one past the highest tagged userdata type id. */
+  int LBC_TYPE_TAGGED_USERDATA_END = 96;
+
+  /** {@code LBC_TYPE_OPTIONAL_BIT}: added to a type id to make it optional. */
+  int LBC_TYPE_OPTIONAL_BIT = 128;
+
+  /** {@code LBC_TYPE_INVALID}: a type id the compiler does not recognize. */
+  int LBC_TYPE_INVALID = 256;
 
   /**
    * Returns the type of one library member.

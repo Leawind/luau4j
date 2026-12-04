@@ -7,7 +7,10 @@ import java.util.Objects;
  *
  * <p>A local, an argument and an upvalue all read as this pair. Luau reports an empty name for a
  * value it cannot name, such as an upvalue of a function written in native code, and for an
- * argument beyond the declared parameters.
+ * argument beyond the declared parameters. Local and upvalue names are part of the debug
+ * information the compiler emits, so a program compiled with the default {@code debugLevel} of 1
+ * keeps line information and function names but no variable names; ask for 2 when a debugger is to
+ * show them.
  *
  * @param name the name Luau reports, empty when it has none
  * @param value the value the variable holds

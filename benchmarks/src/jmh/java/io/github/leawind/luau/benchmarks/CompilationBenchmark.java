@@ -18,9 +18,9 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
 
 /**
- * Compiling one module. The public entry point type checks the sources before compiling them, and
- * the native probes below separate those two halves: {@code typecheck} is the Luau type checker
- * alone and {@code luauCompile} is the bytecode compiler alone.
+ * Compiling one module, against the analysis alone. The public entry point now compiles only, so
+ * {@code compile} is the whole bytecode path; {@code typecheck} is the Luau type checker on its
+ * own, which the public API offers as a separate step.
  */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MICROSECONDS)
@@ -29,6 +29,8 @@ import org.openjdk.jmh.annotations.Warmup;
 @Fork(value = 1, jvmArgsAppend = "--enable-native-access=ALL-UNNAMED")
 @State(Scope.Benchmark)
 public class CompilationBenchmark {
+  /** The library selection a default VM opens, one bit per {@code StandardLibrary}. */
+  private static final int ALL_LIBRARIES = (1 << 11) - 1;
 
   private byte[] chunkName;
   private byte[] source;
@@ -45,11 +47,6 @@ public class CompilationBenchmark {
   }
 
   @Benchmark
-  public byte[] luauCompile() {
-    return NativeBindings.compile(chunkName, source);
-  }
-
-  @Benchmark
   public NativeCompilationDiagnostic[] typecheck() {
     return NativeBindings.typecheckModules(
         chunkName,
@@ -57,6 +54,13 @@ public class CompilationBenchmark {
         new byte[][] {source},
         new byte[0][],
         new byte[0][],
-        new byte[0][]);
+        new byte[0][],
+        new byte[0][],
+        1,
+        1,
+        true,
+        0.0,
+        false,
+        ALL_LIBRARIES);
   }
 }
