@@ -19,6 +19,7 @@ import io.github.leawind.luau.v1.api.debug.PauseInfo;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.HostCallbacks;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -645,10 +646,13 @@ class ScriptDebuggerInspectionTest {
       assertEquals(
           Optional.of(new DebugVariable("plain", LuauTable.of("label", new LuauString("x")))),
           debugger.local(frame, 1));
-      DebugOpaque opaque =
-          assertInstanceOf(DebugOpaque.class, debugger.local(frame, 2).orElseThrow().value());
-      assertEquals("table", opaque.typeName());
-      assertFalse(opaque.description().isEmpty());
+      // A table that carries a metatable arrives as data: its own entries plus the metatable's.
+      LuauTable instanceTable =
+          assertInstanceOf(LuauTable.class, debugger.local(frame, 2).orElseThrow().value());
+      assertEquals(new LuauNumber(1), instanceTable.field("value").orElseThrow());
+      assertInstanceOf(
+          LuauFunction.class,
+          instanceTable.metatable().orElseThrow().field("__index").orElseThrow());
       DebugFunction callback =
           assertInstanceOf(DebugFunction.class, debugger.local(frame, 3).orElseThrow().value());
       // A closure read as a value carries the identity of the prototype it was compiled from, the
@@ -660,6 +664,54 @@ class ScriptDebuggerInspectionTest {
           assertInstanceOf(DebugThread.class, debugger.local(frame, 4).orElseThrow().value());
       assertEquals(DebugThread.Status.OK, worker.status());
       assertEquals(0, worker.stackDepth());
+    }
+  }
+
+  @Test
+  void distinguishesOpaqueValuesByTheirIdentity() {
+    String program =
+        """
+        return {
+            run = function(): number
+                local first = setmetatable({}, {})
+                first.self = first
+                local second = setmetatable({}, {})
+                second.self = second
+                local total = #first + #second
+                return total
+            end,
+        }
+        """;
+    try (CompiledChunk chunk = compile(VALUES_MODULE, program);
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      assertEquals(8, instance.debugger().setBreakpoint(VALUES_MODULE, 8).resolvedLine());
+      assertInstanceOf(ExecutionResult.Paused.class, instance.invokeExport("run", List.of()));
+
+      ScriptDebugger debugger = instance.debugger();
+      DebugFrame frame = debugger.frames(debugger.pausedThread().orElseThrow()).get(0);
+      List<DebugVariable> locals = debugger.locals(frame);
+      DebugOpaque first =
+          assertInstanceOf(
+              DebugOpaque.class,
+              locals.stream()
+                  .filter(variable -> variable.name().equals("first"))
+                  .findFirst()
+                  .orElseThrow(() -> new AssertionError(locals.toString()))
+                  .value());
+      DebugOpaque second =
+          assertInstanceOf(
+              DebugOpaque.class,
+              locals.stream()
+                  .filter(variable -> variable.name().equals("second"))
+                  .findFirst()
+                  .orElseThrow(() -> new AssertionError(locals.toString()))
+                  .value());
+      assertEquals("table", first.typeName());
+      // The upstream lua_topointer address tells two values of one type apart.
+      assertTrue(first.identity() != 0, first::toString);
+      assertTrue(second.identity() != 0, second::toString);
+      assertFalse(first.equals(second), first + " and " + second);
     }
   }
 

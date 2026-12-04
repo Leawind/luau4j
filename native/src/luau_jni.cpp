@@ -858,6 +858,7 @@ struct JniSymbols
 {
     jclass nativeValue = nullptr;
     jmethodID nativeValueConstructor = nullptr;
+    jmethodID nativeValueFullConstructor = nullptr;
     jmethodID nativeValueKind = nullptr;
     jmethodID nativeValueReference = nullptr;
     jmethodID nativeValueIdentity = nullptr;
@@ -1060,6 +1061,14 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
             "[Lio/github/leawind/luau/internal/jni/NativeValue;)V",
             &symbols.nativeValueConstructor,
+        },
+        {
+            "<init>",
+            "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "[Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau/v1/api/host/HostFunction;)V",
+            &symbols.nativeValueFullConstructor,
         },
         {"kind", "()I", &symbols.nativeValueKind},
         {"reference", "()J", &symbols.nativeValueReference},
@@ -1362,7 +1371,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
             "<init>",
             "(ILio/github/leawind/luau/internal/jni/NativeValue;"
             "Lio/github/leawind/luau/internal/jni/NativeDebugFunction;"
-            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[B)V",
+            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[BJ)V",
             &symbols.debugValueConstructor,
         },
         {"kind", "()I", &symbols.debugValueKind},
@@ -2054,7 +2063,8 @@ jobject newNativeValue(
     jobjectArray elements = nullptr,
     jobjectArray keys = nullptr,
     jlong reference = 0,
-    jint identity = 0
+    jint identity = 0,
+    jobject metatable = nullptr
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -2069,21 +2079,40 @@ jobject newNativeValue(
             return nullptr;
     }
 
-    jobject result = env->NewObject(
-        symbols->nativeValue,
-        symbols->nativeValueConstructor,
-        static_cast<jint>(kind),
-        static_cast<jboolean>(booleanValue),
-        static_cast<jdouble>(numberValue),
-        static_cast<jfloat>(x),
-        static_cast<jfloat>(y),
-        static_cast<jfloat>(z),
-        reference,
-        identity,
-        byteValue,
-        elements,
-        keys
-    );
+    // Only a table carries a metatable, and only the debugger's data snapshot builds one, so the
+    // full constructor is the exception.
+    jobject result = metatable == nullptr ? env->NewObject(
+                                                symbols->nativeValue,
+                                                symbols->nativeValueConstructor,
+                                                static_cast<jint>(kind),
+                                                static_cast<jboolean>(booleanValue),
+                                                static_cast<jdouble>(numberValue),
+                                                static_cast<jfloat>(x),
+                                                static_cast<jfloat>(y),
+                                                static_cast<jfloat>(z),
+                                                reference,
+                                                identity,
+                                                byteValue,
+                                                elements,
+                                                keys
+                                            )
+                                          : env->NewObject(
+                                                symbols->nativeValue,
+                                                symbols->nativeValueFullConstructor,
+                                                static_cast<jint>(kind),
+                                                static_cast<jboolean>(booleanValue),
+                                                static_cast<jdouble>(numberValue),
+                                                static_cast<jfloat>(x),
+                                                static_cast<jfloat>(y),
+                                                static_cast<jfloat>(z),
+                                                reference,
+                                                identity,
+                                                byteValue,
+                                                elements,
+                                                keys,
+                                                metatable,
+                                                static_cast<jobject>(nullptr)
+                                            );
     if (byteValue != nullptr)
         env->DeleteLocalRef(byteValue);
     return result;
@@ -2109,6 +2138,9 @@ struct ValueCodecContext
     // A data copy keeps the entries of a table that carries a metatable; only the debugger and the
     // data view of a table handle ask for one.
     bool forceDataTables = false;
+    // A debug read copies a table's metatable as data next to the table, so a paused program's
+    // object graph stays inspectable.
+    bool debugSnapshot = false;
     // A host function that keeps the tables it receives declares it, so every table it is given
     // crosses as a reference instead of a copy.
     bool forceTableReferences = false;
@@ -2360,7 +2392,23 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
         return nullptr;
     }
 
-    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elementArray, keyArray);
+    // The debugger's data snapshot keeps the table's metatable as a data copy of its own entries, so
+    // a paused program's object stays readable instead of turning into an opaque reference.
+    jobject metatable = nullptr;
+    if (context.debugSnapshot && lua_getmetatable(state, tableIndex))
+    {
+        metatable = convertValue(env, state, -1, context, depth + 1);
+        lua_pop(state, 1);
+        if (metatable == nullptr)
+        {
+            env->DeleteLocalRef(keyArray);
+            env->DeleteLocalRef(elementArray);
+            return nullptr;
+        }
+    }
+    jobject result = newNativeValue(env, VALUE_TABLE, false, 0.0, 0.0f, 0.0f, 0.0f, std::nullopt, elementArray, keyArray, 0, 0, metatable);
+    if (metatable != nullptr)
+        env->DeleteLocalRef(metatable);
     env->DeleteLocalRef(keyArray);
     env->DeleteLocalRef(elementArray);
     return result;
@@ -4696,7 +4744,8 @@ jobject newNativeDebugValue(
     jobject function,
     jobject thread,
     std::string_view typeName,
-    std::string_view description
+    std::string_view description,
+    jlong identity
 )
 {
     const JniSymbols* symbols = jniSymbols(env);
@@ -4713,7 +4762,15 @@ jobject newNativeDebugValue(
         return nullptr;
     }
     jobject result = env->NewObject(
-        symbols->debugValue, symbols->debugValueConstructor, static_cast<jint>(kind), data, function, thread, typeNameBytes, descriptionBytes
+        symbols->debugValue,
+        symbols->debugValueConstructor,
+        static_cast<jint>(kind),
+        data,
+        function,
+        thread,
+        typeNameBytes,
+        descriptionBytes,
+        identity
     );
     env->DeleteLocalRef(typeNameBytes);
     env->DeleteLocalRef(descriptionBytes);
@@ -4795,7 +4852,7 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         lua_pop(state, 1);
         if (function == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_FUNCTION, nullptr, function, nullptr, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_FUNCTION, nullptr, function, nullptr, {}, {}, 0);
         env->DeleteLocalRef(function);
         return result;
     }
@@ -4807,14 +4864,34 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         );
         if (record == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_THREAD, nullptr, nullptr, record, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_THREAD, nullptr, nullptr, record, {}, {}, 0);
         env->DeleteLocalRef(record);
         return result;
     }
+    const jlong identity = static_cast<jlong>(reinterpret_cast<intptr_t>(lua_topointer(state, absolute)));
     if (type == LUA_TTABLE && lua_getmetatable(state, absolute))
     {
         lua_pop(state, 1);
-        return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table with a metatable");
+        // A table with a metatable keeps its own entries and its metatable as data copies, so the
+        // object a paused program holds stays readable instead of turning into a type name.
+        const bool previousForce = context.forceDataTables;
+        const bool previousSnapshot = context.debugSnapshot;
+        context.forceDataTables = true;
+        context.debugSnapshot = true;
+        jobject data = convertValue(env, state, absolute, context, depth);
+        context.forceDataTables = previousForce;
+        context.debugSnapshot = previousSnapshot;
+        if (data == nullptr)
+        {
+            if (env->ExceptionCheck())
+                return nullptr;
+            context.error.clear();
+            context.limitExceeded = false;
+            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table with a metatable", identity);
+        }
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {}, 0);
+        env->DeleteLocalRef(data);
+        return result;
     }
     if (type == LUA_TTABLE || type == LUA_TNIL || type == LUA_TBOOLEAN || type == LUA_TNUMBER || type == LUA_TSTRING || type == LUA_TBUFFER ||
         type == LUA_TVECTOR)
@@ -4824,16 +4901,16 @@ jobject convertDebugValue(JNIEnv* env, NativeScriptInstance& instance, lua_State
         {
             context.error.clear();
             context.limitExceeded = false;
-            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table is not representable as data");
+            return newNativeDebugValue(env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, "table", "table is not representable as data", identity);
         }
         if (data == nullptr)
             return nullptr;
-        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {});
+        jobject result = newNativeDebugValue(env, DEBUG_VALUE_DATA, data, nullptr, nullptr, {}, {}, 0);
         env->DeleteLocalRef(data);
         return result;
     }
     return newNativeDebugValue(
-        env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, lua_typename(state, type), "value kind has no host representation"
+        env, DEBUG_VALUE_OPAQUE, nullptr, nullptr, nullptr, lua_typename(state, type), "value kind has no host representation", identity
     );
 }
 

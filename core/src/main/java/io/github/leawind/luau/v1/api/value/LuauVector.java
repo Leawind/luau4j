@@ -8,8 +8,10 @@ package io.github.leawind.luau.v1.api.value;
  *
  * <p>Components cross the boundary at single precision, unchanged.
  *
- * <p>Equality distinguishes {@code -0.0} from {@code 0.0} and treats NaN as equal to itself, as
- * {@link LuauNumber} does.
+ * <p>Equality is Java value equality, which is the equality of a record with floating-point
+ * components: {@code -0.0} differs from {@code 0.0} and NaN equals itself. Luau's {@code ==} is the
+ * opposite for both, so a host that needs the script's answer compares the components itself.
+ * {@link LuauNumber} follows the same Java rule.
  *
  * @param x the x component
  * @param y the y component

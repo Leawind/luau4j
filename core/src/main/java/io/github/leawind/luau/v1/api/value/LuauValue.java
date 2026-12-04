@@ -12,6 +12,10 @@ import io.github.leawind.luau.v1.api.debug.DebugValue;
  * values are equal exactly when their contents are equal, and every data implementation is safe to
  * share between threads. A table is a copy of what a Luau table holds.
  *
+ * <p>That equality is Java value equality, which is the equality of a record with floating-point
+ * components: {@code -0.0} differs from {@code 0.0} and NaN equals itself. Luau's {@code ==} is the
+ * opposite for both, so a host that needs the script's answer compares numbers itself.
+ *
  * <p>A handle names a value the VM holds instead of copying it: {@link LuauFunction} for a closure
  * and {@link LuauTableRef} for a table. A function and a table are reference values upstream, so a
  * handle is what preserves their identity, their mutability and the self-references of an object

@@ -133,10 +133,13 @@ public final class NativeValueCodec {
 
   private static void checkBoundary(LuauMember member, Budget budget, int depth) {
     Objects.requireNonNull(member, "member");
-    if (!(member instanceof LuauValue value) || value instanceof LuauHandle) {
+    // The native side counts every member it pushes, a handle and a host function included, so the
+    // two layers agree on when a transfer is too large.
+    budget.visit(depth);
+    if (member instanceof LuauHandle || member instanceof HostFunction) {
       return;
     }
-    budget.visit(depth);
+    LuauValue value = (LuauValue) member;
     if (value instanceof LuauVector) {
       budget.addVectorBytes();
     } else if (value instanceof LuauString stringValue) {
@@ -228,6 +231,15 @@ public final class NativeValueCodec {
         for (int index = 0; index < keys.length; ++index) {
           LuauValue key = fromNativeValue(keys[index], handles, budget, depth + 1);
           table.entry(key, fromNativeValue(elements[index], handles, budget, depth + 1));
+        }
+        if (value.metatable() != null) {
+          // Only a debug snapshot carries one: a table that reaches the host as data has no
+          // metatable, while the debugger copies it so an object stays readable.
+          LuauValue metatable = fromNativeValue(value.metatable(), handles, budget, depth + 1);
+          if (!(metatable instanceof LuauTable metatableTable)) {
+            throw new IllegalArgumentException("A native table metatable must be a table");
+          }
+          table.metatable(metatableTable);
         }
         yield table.build();
       }
