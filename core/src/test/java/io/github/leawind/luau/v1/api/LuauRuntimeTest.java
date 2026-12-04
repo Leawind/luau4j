@@ -15,6 +15,7 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauNil;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
@@ -507,6 +508,31 @@ class LuauRuntimeTest {
   }
 
   @Test
+  void aStringOfBytesWithoutTextCrossesAsAByteString() {
+    var compilation =
+        LuauRuntime.compile(
+            "binary-string",
+            """
+            --!nocheck
+            return {run = function()
+                return string.char(255, 0, 128)
+            end}
+            """);
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var completed =
+          assertInstanceOf(
+              ExecutionResult.Completed.class, instance.invokeExport("run", List.of()));
+      assertEquals(
+          List.of(new LuauByteString(new byte[] {(byte) 0xff, 0, (byte) 0x80})),
+          completed.values());
+    }
+  }
+
+  @Test
   void rejectsReturnValuesThatHaveNoRepresentation() {
     assertStructuredValueFailure(
         "thread-key",
@@ -516,14 +542,6 @@ class LuauRuntimeTest {
         end}
         """,
         "thread");
-    assertStructuredValueFailure(
-        "invalid-utf8",
-        """
-        return {run = function()
-            return string.char(255)
-        end}
-        """,
-        "UTF-8");
   }
 
   @Test

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.github.leawind.luau.v1.api.CompiledChunk;
 import io.github.leawind.luau.v1.api.LuauRuntime;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
+import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import java.nio.charset.StandardCharsets;
@@ -109,15 +110,11 @@ class CompileConstantTest {
     var compilation = LuauRuntime.compile("main", "return " + LIBRARY + ".value", options);
     assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
-    // The bytes reach the folded constant unchanged, so returning them trips the value boundary's
-    // UTF-8 check. A text-only holder would have replaced 0xFF with '?' and returned cleanly.
+    // The bytes reach the folded constant unchanged, and the host receives them as a byte string;
+    // a text-only holder would have replaced 0xFF with '?' on the way out.
     try (CompiledChunk chunk = compilation.chunk().orElseThrow()) {
-      var failure =
-          assertInstanceOf(
-              ExecutionResult.RuntimeFailed.class,
-              chunk.execute(),
-              () -> "a byte sequence that is not UTF-8 has to fail the value boundary");
-      assertTrue(failure.message().toLowerCase().contains("utf-8"), failure::message);
+      var completed = assertInstanceOf(ExecutionResult.Completed.class, chunk.execute());
+      assertEquals(List.of(new LuauByteString(payload)), completed.values());
     }
   }
 

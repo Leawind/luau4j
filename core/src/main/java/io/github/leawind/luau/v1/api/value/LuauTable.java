@@ -18,9 +18,10 @@ import java.util.Optional;
  * cycles only exist for references.
  *
  * <p>Keys are the keys a table may hold: numbers (finite, and never NaN), strings, booleans,
- * vectors and references. Nil is not a key and neither is a table that is only a copy, so a mixed,
- * sparse or non-consecutive table is represented exactly as it is. A table with consecutive integer
- * keys is {@linkplain #sequence(List) one shape among others}, not a separate type.
+ * vectors and references. A string key is bytes, so {@link LuauByteString} is a key as well. Nil is
+ * not a key and neither is a table that is only a copy, so a mixed, sparse or non-consecutive table
+ * is represented exactly as it is. A table with consecutive integer keys is {@linkplain
+ * #sequence(List) one shape among others}, not a separate type.
  *
  * <p>An entry holds either a {@link LuauValue} or a {@link HostFunction}: a host function is
  * callable from the script, and a table entry cannot be nil, since a table stores a key only while
@@ -211,7 +212,10 @@ public final class LuauTable implements LuauValue {
    */
   static LuauValue requireKey(LuauValue key) {
     Objects.requireNonNull(key, "table key");
-    if (key instanceof LuauString || key instanceof LuauBoolean || key instanceof LuauVector) {
+    if (key instanceof LuauString
+        || key instanceof LuauByteString
+        || key instanceof LuauBoolean
+        || key instanceof LuauVector) {
       return key;
     }
     if (key instanceof LuauNumber number) {

@@ -1,13 +1,16 @@
 package io.github.leawind.luau.internal.jni;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
+import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import io.github.leawind.luau.v1.api.value.LuauValue;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -52,12 +55,27 @@ class NativeValueCodecTest {
   }
 
   @Test
-  void rejectsMalformedUtf8FromTheNativeBoundary() {
-    NativeValue malformed =
-        new NativeValue(3, false, 0, 0, 0, 0, 0, 0, new byte[] {(byte) 0xff}, null, null);
+  void aStringWhoseBytesAreNotTextArrivesAsAByteString() {
+    NativeValue binary =
+        new NativeValue(3, false, 0, 0, 0, 0, 0, 0, new byte[] {(byte) 0xff, 0}, null, null);
+    assertEquals(
+        List.of(new LuauByteString(new byte[] {(byte) 0xff, 0})),
+        NativeValueCodec.fromNativeValues(new NativeValue[] {binary}, NO_VM));
 
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> NativeValueCodec.fromNativeValues(new NativeValue[] {malformed}, NO_VM));
+    NativeValue text =
+        new NativeValue(
+            3, false, 0, 0, 0, 0, 0, 0, "\u503c".getBytes(StandardCharsets.UTF_8), null, null);
+    assertEquals(
+        List.of(new LuauString("\u503c")),
+        NativeValueCodec.fromNativeValues(new NativeValue[] {text}, NO_VM));
+  }
+
+  @Test
+  void aByteStringCrossesAsTheStringBytes() {
+    NativeValue[] encoded =
+        NativeValueCodec.toNativeValues(
+            List.of(new LuauByteString(new byte[] {(byte) 0xff})), NO_VM);
+
+    assertArrayEquals(new byte[] {(byte) 0xff}, encoded[0].bytes());
   }
 }

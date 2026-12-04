@@ -6,6 +6,7 @@ Breaking changes:
 
 - A function is a value that crosses the boundary: a script hands a closure to a host function as `LuauFunction`, the host calls it during the invocation or after it returns, and a host function may return a function of its own.
   `ScriptInstance.call` invokes any callable value, including a table that carries `__call`, and `invokeExport` is the shortcut for a named member of the export table.
+- A Luau string is a byte string: `LuauString` carries the strings whose bytes are text, and `LuauByteString` carries every other string, so a script that returns `string.char(0xff)` or uses such bytes as a key hands the host the bytes instead of failing the call.
 - `LuauArray` is gone: a table holds the keys a Luau table holds, so a script table arrives as `LuauTable` with those keys and a sequence is built with `LuauTable.sequence`.
   `LuauTable.values()` is keyed by the Luau key, nil is not a table entry, and a table that is sparse or mixes key types arrives as it is.
 - A table that carries a metatable, and a table that refers to itself, arrive as `LuauTableRef`, which names the table itself: the host reads and writes its entries in place, and a host function that keeps the tables it receives declares it with `HostFunction.keepingTableReferences`.

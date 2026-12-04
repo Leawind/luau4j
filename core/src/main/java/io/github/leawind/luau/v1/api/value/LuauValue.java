@@ -7,10 +7,10 @@ import io.github.leawind.luau.v1.api.debug.DebugValue;
  *
  * <p>Two kinds of value cross the boundary: data and handles.
  *
- * <p>Data is immutable and travels by value: {@code nil}, booleans, numbers, strings, vectors,
- * buffers and tables. Two data values are equal exactly when their contents are equal, and every
- * data implementation is safe to share between threads. A table is a copy of what a Luau table
- * holds.
+ * <p>Data is immutable and travels by value: {@code nil}, booleans, numbers, strings (text as
+ * {@link LuauString}, other bytes as {@link LuauByteString}), vectors, buffers and tables. Two data
+ * values are equal exactly when their contents are equal, and every data implementation is safe to
+ * share between threads. A table is a copy of what a Luau table holds.
  *
  * <p>A handle names a value the VM holds instead of copying it: {@link LuauFunction} for a closure
  * and {@link LuauTableRef} for a table. A function and a table are reference values upstream, so a
@@ -31,6 +31,7 @@ import io.github.leawind.luau.v1.api.debug.DebugValue;
  */
 public sealed interface LuauValue extends LuauMember, DebugValue
     permits LuauBoolean,
+        LuauByteString,
         LuauBuffer,
         LuauHandle,
         LuauNil,

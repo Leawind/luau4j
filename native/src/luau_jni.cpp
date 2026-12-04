@@ -2090,6 +2090,8 @@ struct ValueCodecContext
     // A host function that keeps the tables it receives declares it, so every table it is given
     // crosses as a reference instead of a copy.
     bool forceTableReferences = false;
+    // An error value is data, so it explains itself instead of naming a reference the host cannot use.
+    bool errorValue = false;
     // One reference per table of this conversion, so a table that appears twice is one handle.
     std::unordered_map<const void*, int64_t> tableReferences;
     // The VM a push is filling, and the tables already pushed into it by identity.
@@ -2223,7 +2225,10 @@ jobject convertTable(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     // script table keeps its metatable on the Luau side. Where a table came from is recorded when
     // the host pushes it, not read from its readonly flag, which a host may turn off.
     auto* tableInstance = static_cast<NativeScriptInstance*>(lua_getthreaddata(state));
-    const bool hostTable = hasMetatable && context.hostArguments && tableInstance != nullptr && tableInstance->isHostTable(state, tableIndex);
+    // A host function that declared it keeps the tables it receives overrides where a table came
+    // from: it asked for the table itself, not for the data it holds.
+    const bool hostTable = hasMetatable && !context.forceTableReferences && context.hostArguments && tableInstance != nullptr &&
+                           tableInstance->isHostTable(state, tableIndex);
     if (!hostTable && (hasMetatable || active || context.forceTableReferences))
     {
         if (context.allowReferences && !context.forceDataTables)
@@ -2358,12 +2363,9 @@ jobject convertValue(JNIEnv* env, lua_State* state, int index, ValueCodecContext
     {
         size_t length = 0;
         const char* value = lua_tolstring(state, index, &length);
+        // A Luau string is a byte string, so the bytes travel as they are; the value model names the
+        // ones whose bytes are text.
         const std::string_view stringValue(value == nullptr ? "" : value, length);
-        if (!isValidUtf8(stringValue))
-        {
-            context.fail("Luau strings must contain valid UTF-8");
-            return nullptr;
-        }
         if (!context.addStringBytes(length))
             return nullptr;
         return newNativeValue(env, VALUE_STRING, false, 0.0, 0.0f, 0.0f, 0.0f, stringValue);
@@ -2487,8 +2489,6 @@ bool pushNativeValue(JNIEnv* env, lua_State* state, jobject value, ValueCodecCon
             return false;
         if (kind == VALUE_STRING)
         {
-            if (!isValidUtf8(stringValue))
-                return context.fail("Native string bytes must contain valid UTF-8");
             if (!context.addStringBytes(stringValue.size()))
                 return false;
             lua_pushlstring(state, stringValue.data(), stringValue.size());
@@ -3159,10 +3159,13 @@ jobject newNativeErrorValue(JNIEnv* env, jobject value, jbyteArray typeName)
  * as it was, and no script code runs here: the error object is never converted to text through
  * __tostring.
  */
-jobject decodeErrorValue(JNIEnv* env, lua_State* thread, bool allowReferences = true)
+jobject decodeErrorValue(JNIEnv* env, lua_State* thread)
 {
     ValueCodecContext context;
-    context.allowReferences = allowReferences;
+    // An error value is data: a function, a thread, a userdata or a table that carries a metatable
+    // has no place in it, so the host receives the Luau type name instead of a value it cannot use.
+    context.allowReferences = false;
+    context.errorValue = true;
     jobject value = convertValue(env, thread, -1, context, 0);
     if (value != nullptr)
     {
@@ -3387,8 +3390,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         context.lastStatus = status;
         // Luau leaves the value it raised at the top of the thread stack, except when a yield ended
         // the resume and when a reached limit is reported as the limit instead of as that value.
-        jobject errorValue =
-            status == EXECUTION_RUNTIME_FAILED && executionStatus != LUA_YIELD ? decodeErrorValue(env, thread, instance.allowReferences) : nullptr;
+        jobject errorValue = status == EXECUTION_RUNTIME_FAILED && executionStatus != LUA_YIELD ? decodeErrorValue(env, thread) : nullptr;
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         jobject result = newNativeExecutionResult(

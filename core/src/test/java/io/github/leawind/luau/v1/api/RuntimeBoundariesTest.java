@@ -515,7 +515,7 @@ class RuntimeBoundariesTest {
   }
 
   @Test
-  void nestedArraysKeepTheirShapeAcrossExportCalls() {
+  void nestedTablesKeepTheirKeysAcrossExportCalls() {
     var compilation =
         LuauRuntime.compile(
             "main",
@@ -548,7 +548,7 @@ class RuntimeBoundariesTest {
   }
 
   @Test
-  void arrayShapeSurvivesHeavyTableChurn() {
+  void aTableFromALongRunOfScriptTablesKeepsItsKeys() {
     var compilation =
         LuauRuntime.compile(
             "main",

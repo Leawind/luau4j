@@ -4,6 +4,7 @@ import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.HandleRegistry;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
 import io.github.leawind.luau.v1.api.value.LuauBuffer;
+import io.github.leawind.luau.v1.api.value.LuauByteString;
 import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauHandle;
 import io.github.leawind.luau.v1.api.value.LuauMember;
@@ -22,6 +23,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 public final class NativeValueCodec {
   static final int TABLE_KIND = 6;
@@ -138,6 +140,8 @@ public final class NativeValueCodec {
       budget.addVectorBytes();
     } else if (value instanceof LuauString stringValue) {
       budget.addStringBytes(stringValue.value().getBytes(StandardCharsets.UTF_8).length);
+    } else if (value instanceof LuauByteString byteString) {
+      budget.addStringBytes(byteString.length());
     } else if (value instanceof LuauBuffer bufferValue) {
       budget.addBufferBytes(bufferValue.value().length);
     } else if (value instanceof LuauTable tableValue) {
@@ -163,6 +167,8 @@ public final class NativeValueCodec {
       LuauMember member, long[] total, IdentityHashMap<LuauTable, Boolean> metatables) {
     if (member instanceof LuauString string) {
       total[0] = addSaturated(total[0], string.value().getBytes(StandardCharsets.UTF_8).length);
+    } else if (member instanceof LuauByteString string) {
+      total[0] = addSaturated(total[0], string.length());
     } else if (member instanceof LuauBuffer buffer) {
       total[0] = addSaturated(total[0], buffer.value().length);
     } else if (member instanceof LuauTable table) {
@@ -195,7 +201,10 @@ public final class NativeValueCodec {
       case STRING -> {
         byte[] bytes = Objects.requireNonNull(value.bytes(), "Native string bytes");
         budget.addStringBytes(bytes.length);
-        yield new LuauString(decodeUtf8(bytes, "Native Luau string"));
+        // A Luau string is a byte string: the text value represents the strings whose bytes are
+        // text.
+        Optional<LuauString> text = textOf(bytes);
+        yield text.isPresent() ? text.get() : new LuauByteString(bytes);
       }
       case BUFFER -> {
         byte[] bytes = Objects.requireNonNull(value.bytes(), "Native buffer bytes");
@@ -313,6 +322,11 @@ public final class NativeValueCodec {
       budget.addStringBytes(bytes.length);
       return new NativeValue(STRING, false, 0, 0, 0, 0, 0, 0, bytes, null, null);
     }
+    if (value instanceof LuauByteString byteString) {
+      byte[] bytes = byteString.bytes();
+      budget.addStringBytes(bytes.length);
+      return new NativeValue(STRING, false, 0, 0, 0, 0, 0, 0, bytes, null, null);
+    }
     if (value instanceof LuauBuffer bufferValue) {
       byte[] bytes = bufferValue.value();
       budget.addBufferBytes(bytes.length);
@@ -359,6 +373,21 @@ public final class NativeValueCodec {
     if (handle.instance() != handles.instance()) {
       throw new IllegalStateException(
           "A Luau handle belongs to the script instance that created it and cannot reach another");
+    }
+  }
+
+  private static Optional<LuauString> textOf(byte[] bytes) {
+    try {
+      return Optional.of(
+          new LuauString(
+              StandardCharsets.UTF_8
+                  .newDecoder()
+                  .onMalformedInput(CodingErrorAction.REPORT)
+                  .onUnmappableCharacter(CodingErrorAction.REPORT)
+                  .decode(ByteBuffer.wrap(bytes))
+                  .toString()));
+    } catch (CharacterCodingException | IllegalArgumentException exception) {
+      return Optional.empty();
     }
   }
 

@@ -12,6 +12,7 @@ import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class ErrorValuesTest {
@@ -44,6 +45,24 @@ class ErrorValuesTest {
     var table = assertInstanceOf(LuauTable.class, data.value());
     assertEquals(new LuauNumber(1), table.field("code").orElseThrow());
     assertEquals("Luau error of type table", failure.message());
+  }
+
+  @Test
+  void anErrorValueStaysDataOnALiveInstance() {
+    var compilation =
+        LuauRuntime.compile("main", "return { run = function() error({ code = 7 }) end }");
+    assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+
+    try (CompiledChunk chunk = compilation.chunk().orElseThrow();
+        ScriptInstance instance = chunk.createInstance()) {
+      assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
+      var failure =
+          assertInstanceOf(
+              ExecutionResult.RuntimeFailed.class, instance.invokeExport("run", List.of()));
+      var data = assertInstanceOf(ErrorValue.Data.class, failure.errorValue().orElseThrow());
+      var table = assertInstanceOf(LuauTable.class, data.value());
+      assertEquals(new LuauNumber(7), table.field("code").orElseThrow());
+    }
   }
 
   @Test
