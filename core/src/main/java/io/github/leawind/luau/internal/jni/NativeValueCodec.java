@@ -90,25 +90,26 @@ public final class NativeValueCodec {
       List<? extends LuauMember> values, HandleRegistry handles) {
     Budget budget = new Budget();
     return values.stream()
-        .map(value -> toNativeMember(value, handles, budget, 0, false))
+        .map(value -> toNativeMember(value, handles, budget, 0))
         .toArray(NativeValue[]::new);
   }
 
   /**
    * Encodes one value that reaches a VM as a Luau error object.
    *
-   * <p>An error value is plain data: a table that carries a metatable, and a host function, have no
-   * place in it, since the script would receive behaviour rather than data.
+   * <p>Upstream {@code lua_error} raises any value, so an error value crosses the boundary the way
+   * any other value does: a table keeps its metatable and its host functions, and a handle names
+   * the VM value it was taken from.
    *
    * @param value the value a host raises
    * @param handles the reference registry of the VM it reaches
    * @return the encoded value
    * @throws NullPointerException if {@code value} is null
-   * @throws IllegalArgumentException if the value is not plain data or breaks a boundary limit
+   * @throws IllegalArgumentException if the value breaks a boundary limit
+   * @throws IllegalStateException if a handle is closed or belongs to another instance
    */
   public static NativeValue toNativeErrorValue(LuauValue value, HandleRegistry handles) {
-    return toNativeValue(
-        Objects.requireNonNull(value, "error value"), handles, new Budget(), 0, true);
+    return toNativeMember(Objects.requireNonNull(value, "error value"), handles, new Budget(), 0);
   }
 
   /**
@@ -250,11 +251,6 @@ public final class NativeValueCodec {
     return value.reference();
   }
 
-  private static NativeValue toNativeValue(
-      LuauValue value, HandleRegistry handles, Budget budget, int depth, boolean dataOnly) {
-    return toNativeMember(value, handles, budget, depth, dataOnly);
-  }
-
   /**
    * Encodes one member.
    *
@@ -262,10 +258,9 @@ public final class NativeValueCodec {
    * @param handles the reference registry of the VM it reaches
    * @param budget the boundary accounting of the transfer
    * @param depth the nesting depth of the value
-   * @param dataOnly whether the member must be plain data, which an error object requires
    */
   private static NativeValue toNativeMember(
-      LuauMember member, HandleRegistry handles, Budget budget, int depth, boolean dataOnly) {
+      LuauMember member, HandleRegistry handles, Budget budget, int depth) {
     Objects.requireNonNull(member, "member");
     if (member instanceof LuauHandle handle) {
       budget.visit(depth);
@@ -284,9 +279,6 @@ public final class NativeValueCodec {
           null);
     }
     if (member instanceof HostFunction function) {
-      if (dataOnly) {
-        throw new IllegalArgumentException("A Luau error value cannot carry a host function");
-      }
       budget.visit(depth);
       return new NativeValue(
           FUNCTION_KIND, false, 0, 0, 0, 0, 0, 0, null, null, null, null, function);
@@ -333,15 +325,12 @@ public final class NativeValueCodec {
       return new NativeValue(BUFFER, false, 0, 0, 0, 0, 0, 0, bytes, null, null);
     }
     if (value instanceof LuauTable tableValue) {
-      if (dataOnly && tableValue.metatable().isPresent()) {
-        throw new IllegalArgumentException("A Luau error value cannot carry a metatable");
-      }
       NativeValue[] keys = new NativeValue[tableValue.values().size()];
       NativeValue[] elements = new NativeValue[keys.length];
       int index = 0;
       for (Map.Entry<LuauValue, LuauMember> entry : tableValue.values().entrySet()) {
-        keys[index] = toNativeMember(entry.getKey(), handles, budget, depth + 1, dataOnly);
-        elements[index] = toNativeMember(entry.getValue(), handles, budget, depth + 1, dataOnly);
+        keys[index] = toNativeMember(entry.getKey(), handles, budget, depth + 1);
+        elements[index] = toNativeMember(entry.getValue(), handles, budget, depth + 1);
         ++index;
       }
       return new NativeValue(
@@ -358,7 +347,7 @@ public final class NativeValueCodec {
           keys,
           tableValue
               .metatable()
-              .map(metatable -> toNativeMember(metatable, handles, budget, depth + 1, dataOnly))
+              .map(metatable -> toNativeMember(metatable, handles, budget, depth + 1))
               .orElse(null),
           null);
     }

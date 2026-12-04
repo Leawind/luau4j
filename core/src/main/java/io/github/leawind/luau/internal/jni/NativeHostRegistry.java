@@ -159,9 +159,10 @@ public final class NativeHostRegistry {
   /**
    * Encodes the value a host raises as the error object of a declared failure.
    *
-   * <p>An error value crosses the boundary as plain data. A value that has no such representation,
-   * or that breaks a boundary limit, falls back to the message, so the script still observes a
-   * failure; the reason it could not be raised stays on the Java side.
+   * <p>Upstream {@code lua_error} raises any value, so the value is encoded the way a return value
+   * is. A value the boundary cannot take at all, such as one beyond the value-codec limits, falls
+   * back to the message, so the script still observes a failure; the reason it could not be raised
+   * stays on the Java side.
    */
   private static NativeValue encodeErrorValue(LuauValue errorValue, HandleRegistry references) {
     try {

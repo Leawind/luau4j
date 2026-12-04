@@ -16,10 +16,12 @@ import java.util.Optional;
  * script location to it. A failure that reports only a message behaves as before, and the VM
  * prefixes that message with the script location.
  *
- * <p>An error value crosses the boundary as plain data, like a return value: {@code nil}, booleans,
- * numbers, strings, vectors, buffers, sequences and string-keyed tables. A table that carries a
- * metatable or a host function has no representation at the boundary, so the failure falls back to
- * its message and the reason is logged.
+ * <p>An error value reaches the script as itself, like any other value: {@code nil}, booleans,
+ * numbers, strings, vectors, buffers, tables (with their metatable and their host functions) and
+ * the handles {@link io.github.leawind.luau.v1.api.value.LuauFunction} and {@link
+ * io.github.leawind.luau.v1.api.value.LuauTableRef}. Upstream {@code lua_error} raises any value,
+ * so the value is raised rather than described. Only a value that cannot cross the boundary at all,
+ * such as one beyond the value-codec limits, falls back to the message.
  */
 public final class HostCallException extends Exception {
   private static final long serialVersionUID = 1L;

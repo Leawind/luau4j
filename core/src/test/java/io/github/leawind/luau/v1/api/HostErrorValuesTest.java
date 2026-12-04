@@ -15,9 +15,11 @@ import io.github.leawind.luau.v1.api.runtime.ExecutionBudget;
 import io.github.leawind.luau.v1.api.runtime.ExecutionResult;
 import io.github.leawind.luau.v1.api.runtime.InstanceConfig;
 import io.github.leawind.luau.v1.api.value.LuauBoolean;
+import io.github.leawind.luau.v1.api.value.LuauFunction;
 import io.github.leawind.luau.v1.api.value.LuauNumber;
 import io.github.leawind.luau.v1.api.value.LuauString;
 import io.github.leawind.luau.v1.api.value.LuauTable;
+import io.github.leawind.luau.v1.api.value.LuauTableRef;
 import io.github.leawind.luau.v1.api.value.LuauValue;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -86,7 +88,7 @@ class HostErrorValuesTest {
   }
 
   @Test
-  void hostErrorValueWithAFunctionFallsBackToTheMessage() {
+  void hostErrorValueKeepsItsFunctionMember() {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
@@ -94,13 +96,14 @@ class HostErrorValuesTest {
       List<LuauValue> caught =
           completed(instance.invokeExport("caughtFunction", List.of())).values();
       assertEquals(new LuauBoolean(false), caught.get(0));
-      String message = assertInstanceOf(LuauString.class, caught.get(1)).value();
-      assertTrue(message.endsWith("function payload"), message);
+      // lua_error raises any value, so the table reaches the script with its callable member.
+      var raised = assertInstanceOf(LuauTable.class, caught.get(1));
+      assertInstanceOf(LuauFunction.class, raised.field("callback").orElseThrow());
     }
   }
 
   @Test
-  void hostErrorValueWithAMetatableFallsBackToTheMessage() {
+  void hostErrorValueKeepsItsMetatable() {
     try (CompiledChunk chunk = compile(new ArrayList<>());
         ScriptInstance instance = chunk.createInstance()) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
@@ -108,8 +111,9 @@ class HostErrorValuesTest {
       List<LuauValue> caught =
           completed(instance.invokeExport("caughtMetatable", List.of())).values();
       assertEquals(new LuauBoolean(false), caught.get(0));
-      String message = assertInstanceOf(LuauString.class, caught.get(1)).value();
-      assertTrue(message.endsWith("metatable payload"), message);
+      // The table is a reference value once it carries a metatable, so it comes back as its handle.
+      var raised = assertInstanceOf(LuauTableRef.class, caught.get(1));
+      assertEquals(new LuauNumber(1), raised.get(new LuauString("value")));
     }
   }
 

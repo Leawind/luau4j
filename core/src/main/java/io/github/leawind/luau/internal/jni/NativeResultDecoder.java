@@ -89,8 +89,8 @@ public final class NativeResultDecoder {
   /**
    * Decodes the error value of a callback, which carries no VM.
    *
-   * <p>An error value is plain data, so the decode needs no reference registry and never produces a
-   * handle.
+   * <p>A callback reports a snapshot rather than a value the host may keep, so a reference value
+   * arrives as its Luau type name and the decode needs no reference registry.
    *
    * @param nativeError the encoded error value, or null when the failure carried none
    * @return the error value, or empty when there is none

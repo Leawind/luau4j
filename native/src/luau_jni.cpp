@@ -3178,15 +3178,15 @@ jobject newNativeErrorValue(JNIEnv* env, jobject value, jbyteArray typeName)
  * as it was, and no script code runs here: the error object is never converted to text through
  * __tostring.
  */
-jobject decodeErrorValue(JNIEnv* env, lua_State* thread)
+jobject decodeErrorValue(JNIEnv* env, lua_State* thread, bool allowReferences)
 {
-    auto* instance = static_cast<NativeScriptInstance*>(lua_getthreaddata(thread));
     ValueCodecContext context;
     // An error value crosses the boundary the way any other value does: a table that carries a
     // metatable and a closure arrive as the handle the VM holds, so the host receives the very
-    // value the script raised. A one-shot execution hands out no handle that could outlive it, and
-    // then such a value explains itself by its Luau type instead.
-    context.allowReferences = instance == nullptr ? false : instance->allowReferences;
+    // value the script raised. A one-shot execution hands out no handle that could outlive it, and a
+    // debug hook reports a snapshot rather than a value the host may keep, so both take the type
+    // name instead.
+    context.allowReferences = allowReferences;
     jobject value = convertValue(env, thread, -1, context, 0);
     if (value != nullptr)
     {
@@ -3408,7 +3408,7 @@ jobject finishExecution(JNIEnv* env, NativeScriptInstance& instance, int executi
         // host-call, output and value-codec budgets) and as a break when it had to stop the resume
         // itself (the runtime and safepoint budgets, a debugger termination).
         const bool raisedValue = executionStatus != LUA_OK && executionStatus != LUA_YIELD && executionStatus != LUA_BREAK;
-        jobject errorValue = raisedValue ? decodeErrorValue(env, thread) : nullptr;
+        jobject errorValue = raisedValue ? decodeErrorValue(env, thread, instance.allowReferences) : nullptr;
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         const std::string message = raisedValue ? luaError(thread) : executionFailureMessage(status);
@@ -3541,7 +3541,7 @@ jobject executeChunk(
         // own allocator refused the block.
         const bool limited = context.exceededLimit == EXECUTION_MEMORY_LIMIT;
         context.lastStatus = limited ? EXECUTION_MEMORY_LIMIT : EXECUTION_RUNTIME_FAILED;
-        jobject errorValue = decodeErrorValue(env, thread);
+        jobject errorValue = decodeErrorValue(env, thread, instance.allowReferences);
         if (errorValue == nullptr && env->ExceptionCheck())
             return nullptr;
         jobject result =
@@ -4161,7 +4161,7 @@ void hostDebugProtectedError(lua_State* state)
     // the only place a pcall-swallowed error stays observable.
     jobject error = nullptr;
     if (lua_gettop(state) > 0)
-        error = decodeErrorValue(env, state);
+        error = decodeErrorValue(env, state, false);
     if (error == nullptr && env->ExceptionCheck())
         env->ExceptionClear();
     const jlong threadId = instance->debugState.threadId(state);
