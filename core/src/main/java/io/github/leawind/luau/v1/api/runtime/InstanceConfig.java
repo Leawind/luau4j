@@ -4,6 +4,7 @@ import io.github.leawind.luau.internal.validation.GlobalNames;
 import io.github.leawind.luau.v1.api.host.HostFunction;
 import io.github.leawind.luau.v1.api.value.LuauMember;
 import io.github.leawind.luau.v1.api.value.LuauValue;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -33,6 +34,10 @@ import java.util.Set;
  * absent from the global table, so a script that reaches for it reads nil; the sandbox still
  * freezes the libraries that were opened.
  *
+ * <p>Assemble a configuration that departs from the defaults with {@link #builder()}. The
+ * constructors are shorthands for a configuration that only limits the heap, with or without
+ * globals.
+ *
  * @param maxMemoryBytes the hard heap limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
  *     #MAX_MEMORY_BYTES}
  * @param globals the values the VM exposes as globals, keyed by the name scripts use
@@ -54,7 +59,7 @@ public record InstanceConfig(
    * The default configuration: a 64 MiB VM heap limit, no globals, no host callbacks and every
    * standard library.
    */
-  public static final InstanceConfig DEFAULT = new InstanceConfig(64L * 1024 * 1024, Map.of());
+  public static final InstanceConfig DEFAULT = builder().build();
 
   /** Rejects a heap limit outside the supported range, globals the VM cannot expose and null. */
   public InstanceConfig {
@@ -80,6 +85,15 @@ public record InstanceConfig(
   }
 
   /**
+   * Returns a builder that starts from the {@link #DEFAULT default configuration}.
+   *
+   * @return a new builder
+   */
+  public static Builder builder() {
+    return new Builder();
+  }
+
+  /**
    * Configures a VM heap limit, no globals, no host callbacks and every standard library.
    *
    * @param maxMemoryBytes the hard heap limit in bytes
@@ -99,26 +113,91 @@ public record InstanceConfig(
   }
 
   /**
-   * Configures a VM heap limit, globals and host callbacks, with every standard library open.
+   * Assembles a configuration component by component, starting from the defaults.
    *
-   * @param maxMemoryBytes the hard heap limit in bytes
-   * @param globals the values the VM exposes as globals, keyed by the name scripts use
-   * @param hostCallbacks the VM callback hooks
+   * <p>Not thread-safe; build one configuration on one thread. Every setter replaces the current
+   * value of its component, and {@link #build()} validates the assembled configuration the way the
+   * constructor does.
    */
-  public InstanceConfig(
-      long maxMemoryBytes, Map<String, LuauMember> globals, HostCallbacks hostCallbacks) {
-    this(maxMemoryBytes, globals, hostCallbacks, StandardLibrary.ALL);
-  }
+  public static final class Builder {
+    private long maxMemoryBytes = 64L * 1024 * 1024;
+    private final Map<String, LuauMember> globals = new LinkedHashMap<>();
+    private HostCallbacks hostCallbacks = HostCallbacks.EMPTY;
+    private Set<StandardLibrary> libraries = StandardLibrary.ALL;
 
-  /**
-   * Configures a VM heap limit, globals and standard libraries, without host callbacks.
-   *
-   * @param maxMemoryBytes the hard heap limit in bytes
-   * @param globals the values the VM exposes as globals, keyed by the name scripts use
-   * @param libraries the standard libraries the VM opens
-   */
-  public InstanceConfig(
-      long maxMemoryBytes, Map<String, LuauMember> globals, Set<StandardLibrary> libraries) {
-    this(maxMemoryBytes, globals, HostCallbacks.EMPTY, libraries);
+    private Builder() {}
+
+    /**
+     * Sets the hard heap limit.
+     *
+     * @param maxMemoryBytes the limit in bytes, between {@link #MIN_MEMORY_BYTES} and {@link
+     *     #MAX_MEMORY_BYTES}
+     * @return this builder
+     */
+    public Builder maxMemoryBytes(long maxMemoryBytes) {
+      this.maxMemoryBytes = maxMemoryBytes;
+      return this;
+    }
+
+    /**
+     * Replaces the globals with the given ones.
+     *
+     * @param globals the values the VM exposes as globals, keyed by the name scripts use
+     * @return this builder
+     */
+    public Builder globals(Map<String, LuauMember> globals) {
+      this.globals.clear();
+      if (globals != null) {
+        this.globals.putAll(globals);
+      }
+      return this;
+    }
+
+    /**
+     * Adds one global, replacing a global of the same name.
+     *
+     * @param name the name scripts read it by
+     * @param value the value, a {@link LuauValue} or a {@link HostFunction}
+     * @return this builder
+     */
+    public Builder global(String name, LuauMember value) {
+      globals.put(Objects.requireNonNull(name, "name"), value);
+      return this;
+    }
+
+    /**
+     * Sets the VM callback hooks.
+     *
+     * @param hostCallbacks the hooks, never null
+     * @return this builder
+     */
+    public Builder hostCallbacks(HostCallbacks hostCallbacks) {
+      this.hostCallbacks = hostCallbacks;
+      return this;
+    }
+
+    /**
+     * Sets the standard libraries the VM opens, replacing the default set.
+     *
+     * @param libraries the libraries to open
+     * @return this builder
+     */
+    public Builder libraries(Set<StandardLibrary> libraries) {
+      this.libraries = libraries;
+      return this;
+    }
+
+    /**
+     * Builds the configuration.
+     *
+     * @return an immutable configuration
+     * @throws IllegalArgumentException if the heap limit is outside the supported range or a global
+     *     is not a {@link LuauValue} or a {@link HostFunction}
+     * @throws NullPointerException if a component that must not be null is null, or a global name
+     *     or value is null
+     */
+    public InstanceConfig build() {
+      return new InstanceConfig(maxMemoryBytes, globals, hostCallbacks, libraries);
+    }
   }
 }

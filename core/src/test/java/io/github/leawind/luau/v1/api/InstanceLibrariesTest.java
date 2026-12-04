@@ -20,7 +20,7 @@ class InstanceLibrariesTest {
   private static final long MAX_MEMORY_BYTES = 64L * 1024 * 1024;
 
   private static InstanceConfig config(Set<StandardLibrary> libraries) {
-    return new InstanceConfig(MAX_MEMORY_BYTES, Map.of(), libraries);
+    return InstanceConfig.builder().maxMemoryBytes(MAX_MEMORY_BYTES).libraries(libraries).build();
   }
 
   @Test
@@ -157,7 +157,7 @@ class InstanceLibrariesTest {
   void rejectsANullLibrarySet() {
     assertThrows(
         NullPointerException.class,
-        () -> new InstanceConfig(MAX_MEMORY_BYTES, Map.of(), (Set<StandardLibrary>) null));
+        () -> InstanceConfig.builder().maxMemoryBytes(MAX_MEMORY_BYTES).libraries(null).build());
   }
 
   @Test

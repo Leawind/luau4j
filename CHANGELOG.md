@@ -9,7 +9,7 @@ Breaking changes:
 - `ExecutionResult.RuntimeFailed` carries the error value Luau raised, as `ErrorValue`, beside the message.
   A non-string error keeps the value itself when it is data and its Luau type name otherwise, so it no longer reads `Unknown Luau error`.
 - A shared execution allowance is tracked by the caller: `ExecutionScope` is gone, and `ExecutionBudget.remainingAfter` with `ExecutionMetrics.plus` compute the remainder of an allowance across calls.
-- `InstanceConfig` also fixes the VM callback hooks and the standard libraries of an instance.
+- `InstanceConfig` also fixes the VM callback hooks and the standard libraries of an instance, and a configuration other than the shorthands is assembled with `InstanceConfig.builder()`.
 
 Changes:
 

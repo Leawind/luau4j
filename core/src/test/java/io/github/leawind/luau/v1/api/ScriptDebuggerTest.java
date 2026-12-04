@@ -89,7 +89,11 @@ class ScriptDebuggerTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance =
-            chunk.createInstance(new InstanceConfig(64L * 1024 * 1024, Map.of(), callbacks))) {
+            chunk.createInstance(
+                InstanceConfig.builder()
+                    .maxMemoryBytes(64L * 1024 * 1024)
+                    .hostCallbacks(callbacks)
+                    .build())) {
       created.set(instance);
       assertFalse(instance.debugger().atBreakpoint());
       assertEquals(2, instance.debugger().setBreakpoint("debug/atbreakpoint", 2).resolvedLine());

@@ -388,7 +388,11 @@ class HostCallbacksTest {
 
     try (CompiledChunk chunk = compilation.chunk().orElseThrow();
         ScriptInstance instance =
-            chunk.createInstance(new InstanceConfig(MEMORY, Map.of(), HostCallbacks.EMPTY))) {
+            chunk.createInstance(
+                InstanceConfig.builder()
+                    .maxMemoryBytes(MEMORY)
+                    .hostCallbacks(HostCallbacks.EMPTY)
+                    .build())) {
       assertInstanceOf(ExecutionResult.Completed.class, instance.initialize());
       assertEquals(
           List.of(new LuauNumber(7)), completed(instance.invokeExport("ping", List.of())).values());
@@ -396,7 +400,8 @@ class HostCallbacksTest {
   }
 
   private static ScriptInstance createInstance(CompiledChunk chunk, HostCallbacks callbacks) {
-    return chunk.createInstance(new InstanceConfig(MEMORY, Map.of(), callbacks));
+    return chunk.createInstance(
+        InstanceConfig.builder().maxMemoryBytes(MEMORY).hostCallbacks(callbacks).build());
   }
 
   private static ExecutionResult.Completed completed(ExecutionResult result) {

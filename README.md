@@ -131,7 +131,7 @@ Every type and member is documented in the javadoc that ships with the release.
 
 The interfaces Luau offers its embedder are passed through rather than reshaped.
 
-`InstanceConfig` takes the VM callback hooks (`HostCallbacks`), the standard libraries to open and the heap limit.
+`InstanceConfig` takes the VM callback hooks (`HostCallbacks`), the standard libraries to open and the heap limit, assembled with `InstanceConfig.builder()`.
 `CompileOptions` carries every `lua_CompileOptions` field, and `ScriptInstance` offers every `lua_gc` operation.
 
 A script may suspend itself with a yield: the call returns `ExecutionResult.Yielded`, and `resumeYielded` supplies the values of the yield expression while `resumeYieldedError` raises an error there instead.
