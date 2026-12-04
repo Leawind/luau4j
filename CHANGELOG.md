@@ -16,7 +16,10 @@ Breaking changes:
 - `ExecutionResult.RuntimeFailed` carries the error value Luau raised, as `ErrorValue`, beside the message.
   A non-string error keeps the value itself when it is data and its Luau type name otherwise, so it no longer reads `Unknown Luau error`.
 - A shared execution allowance is tracked by the caller: `ExecutionScope` is gone, and `ExecutionBudget.remainingAfter` with `ExecutionMetrics.plus` compute the remainder of an allowance across calls.
-- `InstanceConfig` also fixes the VM callback hooks and the standard libraries of an instance, and a configuration other than the shorthands is assembled with `InstanceConfig.builder()`.
+- Compilation is separate from the type check: `LuauRuntime.compile` turns sources into bytecode, `LuauRuntime.typecheck` checks them against a `HostContract` and its `TypeCheckOptions`, and an instance accepts every global its `InstanceConfig` supplies.
+- A failed call leaves the instance usable: a script error, a rejected value, a reached limit and a debugger termination arrive as a result, the failed thread is reset, the globals survive, and `isFaulted` reports only a broken native boundary.
+- `initialize` runs the root chunk and adopts its first returned value when it is a table, `execute` may run the root chunk at any time, and `bindExports` adopts a returned table explicitly.
+- `InstanceConfig` also fixes the VM callback hooks, the standard libraries opened and the members added to them, the sandbox, whether a host table is read-only, and the `require` global and its loader; a configuration other than the shorthands is assembled with `InstanceConfig.builder()`.
 
 Changes:
 
@@ -40,9 +43,12 @@ Changes:
   A failure whose value has no representation at the boundary reports its message instead.
 - A paused program can be inspected through its debugger: the coroutines it created, the call frames of each coroutine, locals and arguments with read and write access, closure upvalues, a formatted stack trace, a breakpoint placed on a closure, raw single-step mode and a hook that runs on a suspended coroutine.
   A handle read from one pause stops working when execution continues.
-- A loaded module reports the line coverage of its functions, one entry per function and line, when the program was compiled with coverage enabled.
+- A loaded module reports the line coverage of its functions, one entry per function, indexed by the absolute line number of the module, with `-1` for a line that carries no coverage instruction, when the program was compiled with coverage enabled.
 - A suspended yield can be resumed with an error value: the yield expression raises it, so a protecting `pcall` catches it and an unprotected yield fails the invocation.
 - A host break hook can ask whether execution stands on a breakpoint instruction.
+- A VM callback hook names every thread it concerns: thread creation reports the parent and the created thread, a breakpoint or a step reports the thread and its line, an interrupt reports the suspended coroutine, and a finalizer reports both threads.
+- A protected error reaches the callback hook with the error value Luau raised, and the atom hook receives the string's bytes.
+- A pause reports the depth of the paused stack and includes frames written in native code, whose line is `-1`.
 
 ## 0.2.0
 
