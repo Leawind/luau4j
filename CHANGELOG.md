@@ -7,7 +7,7 @@ The versions follow semantic versioning, and the sections follow the categories 
 
 ### Breaking changes
 
-- The project is published under the name `luau4j`: the Maven coordinates are `io.github.leawind:luau4j`, the mod ID is `luau4j`, the display name is `Luau4J`, and a release JAR is named `luau4j-<version>.jar`. The Java package and the loader metadata are unchanged, and the earlier releases stay available at their coordinates.
+- The project is published under the name `luau4j`: the Maven coordinates are `io.github.leawind:luau4j`, the mod ID is `luau4j`, the display name is `Luau4J`, the Java package is `io.github.leawind.luau4j`, and a release JAR is named `luau4j-<version>.jar`. The earlier releases stay available at their coordinates and package.
 - A function is a value that crosses the boundary: a script hands a closure to a host function as `LuauFunction`, the host calls it during the invocation or after it returns, and a host function may return a function of its own.
   `ScriptInstance.call` invokes any callable value, including a table that carries `__call`, and `invokeExport` is the shortcut for a named member of the export table.
 - A Luau string is a byte string: `LuauString` carries the strings whose bytes are text, and `LuauByteString` carries every other string, so a script that returns `string.char(0xff)` or uses such bytes as a key hands the host the bytes instead of failing the call.

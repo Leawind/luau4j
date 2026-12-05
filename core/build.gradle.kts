@@ -79,7 +79,7 @@ java {
  * of the javadoc artifact even though it is reachable from the compiled classes.
  */
 val documentedApiDirectory = layout.projectDirectory.dir(
-    "src/main/java/io/github/leawind/luau/v1/api",
+    "src/main/java/io/github/leawind/luau4j/v1/api",
 )
 
 tasks.javadoc {
@@ -477,7 +477,7 @@ val validateJniAbiVersion by tasks.registering {
     description = "Verifies that NativeBindings.EXPECTED_ABI_VERSION matches luau.jniAbiVersion."
 
     val bindingsSource = layout.projectDirectory.file(
-        "src/main/java/io/github/leawind/luau/internal/jni/NativeBindings.java",
+        "src/main/java/io/github/leawind/luau4j/internal/jni/NativeBindings.java",
     )
     inputs.file(bindingsSource)
     inputs.property("jniAbiVersion", jniAbiVersion)

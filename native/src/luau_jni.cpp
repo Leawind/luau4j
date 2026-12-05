@@ -1054,22 +1054,22 @@ void releaseJniSymbols(JNIEnv* env, JniSymbols& symbols)
 
 bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
 {
-    symbols.nativeValue = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeValue");
+    symbols.nativeValue = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeValue");
     if (symbols.nativeValue == nullptr)
         return false;
     const JniMethod nativeValueMethods[] = {
         {
             "<init>",
-            "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
-            "[Lio/github/leawind/luau/internal/jni/NativeValue;)V",
+            "(IZDFFFJI[B[Lio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "[Lio/github/leawind/luau4j/internal/jni/NativeValue;)V",
             &symbols.nativeValueConstructor,
         },
         {
             "<init>",
-            "(IZDFFFJI[B[Lio/github/leawind/luau/internal/jni/NativeValue;"
-            "[Lio/github/leawind/luau/internal/jni/NativeValue;"
-            "Lio/github/leawind/luau/internal/jni/NativeValue;"
-            "Lio/github/leawind/luau/v1/api/host/HostFunction;)V",
+            "(IZDFFFJI[B[Lio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "[Lio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau4j/v1/api/host/HostFunction;)V",
             &symbols.nativeValueFullConstructor,
         },
         {"kind", "()I", &symbols.nativeValueKind},
@@ -1082,23 +1082,23 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
         {"bytes", "()[B", &symbols.nativeValueBytes},
         {
             "elements",
-            "()[Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "()[Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.nativeValueElements,
         },
         {
             "keys",
-            "()[Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "()[Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.nativeValueKeys,
         },
         {"identity", "()I", &symbols.nativeValueIdentity},
         {
             "metatable",
-            "()Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "()Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.nativeValueMetatable,
         },
         {
             "function",
-            "()Lio/github/leawind/luau/v1/api/host/HostFunction;",
+            "()Lio/github/leawind/luau4j/v1/api/host/HostFunction;",
             &symbols.nativeValueFunction,
         },
     };
@@ -1119,7 +1119,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.string, stringMethods))
         return false;
 
-    symbols.exception = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeLuauException");
+    symbols.exception = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeLuauException");
     if (symbols.exception == nullptr)
         return false;
     const JniMethod exceptionMethods[] = {
@@ -1128,7 +1128,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.exception, exceptionMethods))
         return false;
 
-    symbols.stackFrame = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeStackFrame");
+    symbols.stackFrame = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeStackFrame");
     if (symbols.stackFrame == nullptr)
         return false;
     const JniMethod stackFrameMethods[] = {
@@ -1137,48 +1137,48 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.stackFrame, stackFrameMethods))
         return false;
 
-    symbols.pauseInfo = resolveClass(env, "io/github/leawind/luau/internal/jni/NativePauseInfo");
+    symbols.pauseInfo = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativePauseInfo");
     if (symbols.pauseInfo == nullptr)
         return false;
     const JniMethod pauseInfoMethods[] = {
         {
             "<init>",
-            "(I[BII[Lio/github/leawind/luau/internal/jni/NativeStackFrame;)V",
+            "(I[BII[Lio/github/leawind/luau4j/internal/jni/NativeStackFrame;)V",
             &symbols.pauseInfoConstructor,
         },
     };
     if (!resolveMethods(env, symbols.pauseInfo, pauseInfoMethods))
         return false;
 
-    symbols.errorValue = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeErrorValue");
+    symbols.errorValue = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeErrorValue");
     if (symbols.errorValue == nullptr)
         return false;
     const JniMethod errorValueMethods[] = {
         {
             "<init>",
-            "(Lio/github/leawind/luau/internal/jni/NativeValue;[B)V",
+            "(Lio/github/leawind/luau4j/internal/jni/NativeValue;[B)V",
             &symbols.errorValueConstructor,
         },
     };
     if (!resolveMethods(env, symbols.errorValue, errorValueMethods))
         return false;
 
-    symbols.executionResult = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeExecutionResult");
+    symbols.executionResult = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeExecutionResult");
     if (symbols.executionResult == nullptr)
         return false;
     const JniMethod executionResultMethods[] = {
         {
             "<init>",
-            "(I[Lio/github/leawind/luau/internal/jni/NativeValue;[BJJJJJJ"
-            "Lio/github/leawind/luau/internal/jni/NativePauseInfo;"
-            "Lio/github/leawind/luau/internal/jni/NativeErrorValue;)V",
+            "(I[Lio/github/leawind/luau4j/internal/jni/NativeValue;[BJJJJJJ"
+            "Lio/github/leawind/luau4j/internal/jni/NativePauseInfo;"
+            "Lio/github/leawind/luau4j/internal/jni/NativeErrorValue;)V",
             &symbols.executionResultConstructor,
         },
     };
     if (!resolveMethods(env, symbols.executionResult, executionResultMethods))
         return false;
 
-    symbols.compilationDiagnostic = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeCompilationDiagnostic");
+    symbols.compilationDiagnostic = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeCompilationDiagnostic");
     if (symbols.compilationDiagnostic == nullptr)
         return false;
     const JniMethod compilationDiagnosticMethods[] = {
@@ -1187,7 +1187,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.compilationDiagnostic, compilationDiagnosticMethods))
         return false;
 
-    symbols.compilationResult = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeCompilationResult");
+    symbols.compilationResult = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeCompilationResult");
     if (symbols.compilationResult == nullptr)
         return false;
     const JniMethod compilationResultMethods[] = {
@@ -1196,82 +1196,82 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.compilationResult, compilationResultMethods))
         return false;
 
-    symbols.hostRegistry = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeHostRegistry");
+    symbols.hostRegistry = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeHostRegistry");
     if (symbols.hostRegistry == nullptr)
         return false;
     const JniMethod hostRegistryMethods[] = {
         {
             "exports",
-            "([B)Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "([B)Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.hostRegistryExports,
         },
         {
             "invoke",
-            "(Lio/github/leawind/luau/v1/api/host/HostFunction;"
-            "[Lio/github/leawind/luau/internal/jni/NativeValue;"
-            "Lio/github/leawind/luau/v1/api/host/HostCallContext;)"
-            "Lio/github/leawind/luau/internal/jni/NativeHostCallResult;",
+            "(Lio/github/leawind/luau4j/v1/api/host/HostFunction;"
+            "[Lio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau4j/v1/api/host/HostCallContext;)"
+            "Lio/github/leawind/luau4j/internal/jni/NativeHostCallResult;",
             &symbols.hostRegistryInvoke,
         },
     };
     if (!resolveMethods(env, symbols.hostRegistry, hostRegistryMethods))
         return false;
 
-    symbols.hostCallResult = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeHostCallResult");
+    symbols.hostCallResult = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeHostCallResult");
     if (symbols.hostCallResult == nullptr)
         return false;
     const JniMethod hostCallResultMethods[] = {
         {
             "<init>",
-            "(I[Lio/github/leawind/luau/internal/jni/NativeValue;[BJ"
-            "Lio/github/leawind/luau/internal/jni/NativeValue;)V",
+            "(I[Lio/github/leawind/luau4j/internal/jni/NativeValue;[BJ"
+            "Lio/github/leawind/luau4j/internal/jni/NativeValue;)V",
             &symbols.hostCallResultConstructor,
         },
         {"status", "()I", &symbols.hostCallResultStatus},
         {
             "values",
-            "()[Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "()[Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.hostCallResultValues,
         },
         {"messageUtf8", "()[B", &symbols.hostCallResultMessage},
         {"outputBytes", "()J", &symbols.hostCallResultOutput},
         {
             "errorValue",
-            "()Lio/github/leawind/luau/internal/jni/NativeValue;",
+            "()Lio/github/leawind/luau4j/internal/jni/NativeValue;",
             &symbols.hostCallResultErrorValue,
         },
     };
     if (!resolveMethods(env, symbols.hostCallResult, hostCallResultMethods))
         return false;
 
-    symbols.hostFunction = resolveClass(env, "io/github/leawind/luau/v1/api/host/HostFunction");
+    symbols.hostFunction = resolveClass(env, "io/github/leawind/luau4j/v1/api/host/HostFunction");
     if (symbols.hostFunction == nullptr)
         return false;
     symbols.hostFunctionKeepsTableReferences = env->GetMethodID(symbols.hostFunction, "keepsTableReferences", "()Z");
     if (symbols.hostFunctionKeepsTableReferences == nullptr)
         return false;
 
-    symbols.compileConstant = resolveClass(env, "io/github/leawind/luau/v1/api/compile/CompileConstant");
+    symbols.compileConstant = resolveClass(env, "io/github/leawind/luau4j/v1/api/compile/CompileConstant");
     if (symbols.compileConstant == nullptr)
         return false;
     symbols.compileConstantConstructor = env->GetMethodID(symbols.compileConstant, "<init>", "(J)V");
     if (symbols.compileConstantConstructor == nullptr)
         return false;
 
-    symbols.libraryMemberTypeCallback = resolveClass(env, "io/github/leawind/luau/v1/api/compile/LibraryMemberTypeCallback");
+    symbols.libraryMemberTypeCallback = resolveClass(env, "io/github/leawind/luau4j/v1/api/compile/LibraryMemberTypeCallback");
     if (symbols.libraryMemberTypeCallback == nullptr)
         return false;
     symbols.libraryMemberTypeApply = env->GetMethodID(symbols.libraryMemberTypeCallback, "apply", "(Ljava/lang/String;Ljava/lang/String;)I");
     if (symbols.libraryMemberTypeApply == nullptr)
         return false;
 
-    symbols.libraryMemberConstantCallback = resolveClass(env, "io/github/leawind/luau/v1/api/compile/LibraryMemberConstantCallback");
+    symbols.libraryMemberConstantCallback = resolveClass(env, "io/github/leawind/luau4j/v1/api/compile/LibraryMemberConstantCallback");
     if (symbols.libraryMemberConstantCallback == nullptr)
         return false;
     symbols.libraryMemberConstantApply = env->GetMethodID(
         symbols.libraryMemberConstantCallback,
         "apply",
-        "(Ljava/lang/String;Ljava/lang/String;Lio/github/leawind/luau/v1/api/compile/CompileConstant;)V"
+        "(Ljava/lang/String;Ljava/lang/String;Lio/github/leawind/luau4j/v1/api/compile/CompileConstant;)V"
     );
     if (symbols.libraryMemberConstantApply == nullptr)
         return false;
@@ -1346,7 +1346,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (symbols.utf8Charset == nullptr)
         return false;
 
-    symbols.debugThread = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugThread");
+    symbols.debugThread = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeDebugThread");
     if (symbols.debugThread == nullptr)
         return false;
     const JniMethod debugThreadMethods[] = {
@@ -1355,7 +1355,7 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.debugThread, debugThreadMethods))
         return false;
 
-    symbols.debugFunction = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugFunction");
+    symbols.debugFunction = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeDebugFunction");
     if (symbols.debugFunction == nullptr)
         return false;
     const JniMethod debugFunctionMethods[] = {
@@ -1365,51 +1365,51 @@ bool resolveJniSymbols(JNIEnv* env, JniSymbols& symbols)
     if (!resolveMethods(env, symbols.debugFunction, debugFunctionMethods))
         return false;
 
-    symbols.debugValue = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugValue");
+    symbols.debugValue = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeDebugValue");
     if (symbols.debugValue == nullptr)
         return false;
     const JniMethod debugValueMethods[] = {
         {
             "<init>",
-            "(ILio/github/leawind/luau/internal/jni/NativeValue;"
-            "Lio/github/leawind/luau/internal/jni/NativeDebugFunction;"
-            "Lio/github/leawind/luau/internal/jni/NativeDebugThread;[B[BJ)V",
+            "(ILio/github/leawind/luau4j/internal/jni/NativeValue;"
+            "Lio/github/leawind/luau4j/internal/jni/NativeDebugFunction;"
+            "Lio/github/leawind/luau4j/internal/jni/NativeDebugThread;[B[BJ)V",
             &symbols.debugValueConstructor,
         },
         {"kind", "()I", &symbols.debugValueKind},
-        {"data", "()Lio/github/leawind/luau/internal/jni/NativeValue;", &symbols.debugValueData},
+        {"data", "()Lio/github/leawind/luau4j/internal/jni/NativeValue;", &symbols.debugValueData},
         {
             "function",
-            "()Lio/github/leawind/luau/internal/jni/NativeDebugFunction;",
+            "()Lio/github/leawind/luau4j/internal/jni/NativeDebugFunction;",
             &symbols.debugValueFunction,
         },
     };
     if (!resolveMethods(env, symbols.debugValue, debugValueMethods))
         return false;
 
-    symbols.debugVariable = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugVariable");
+    symbols.debugVariable = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeDebugVariable");
     if (symbols.debugVariable == nullptr)
         return false;
     const JniMethod debugVariableMethods[] = {
-        {"<init>", "([BLio/github/leawind/luau/internal/jni/NativeDebugValue;)V", &symbols.debugVariableConstructor},
+        {"<init>", "([BLio/github/leawind/luau4j/internal/jni/NativeDebugValue;)V", &symbols.debugVariableConstructor},
     };
     if (!resolveMethods(env, symbols.debugVariable, debugVariableMethods))
         return false;
 
-    symbols.debugFrame = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeDebugFrame");
+    symbols.debugFrame = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeDebugFrame");
     if (symbols.debugFrame == nullptr)
         return false;
     const JniMethod debugFrameMethods[] = {
         {
             "<init>",
-            "([B[B[B[BIIIIIIZZZLio/github/leawind/luau/internal/jni/NativeDebugFunction;)V",
+            "([B[B[B[BIIIIIIZZZLio/github/leawind/luau4j/internal/jni/NativeDebugFunction;)V",
             &symbols.debugFrameConstructor,
         },
     };
     if (!resolveMethods(env, symbols.debugFrame, debugFrameMethods))
         return false;
 
-    symbols.functionCoverage = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeFunctionCoverage");
+    symbols.functionCoverage = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeFunctionCoverage");
     if (symbols.functionCoverage == nullptr)
         return false;
     const JniMethod functionCoverageMethods[] = {
@@ -4284,7 +4284,7 @@ const HostCallbackSymbols* hostCallbackSymbols(JNIEnv* env)
     if (resolved.load(std::memory_order_relaxed))
         return &symbols;
 
-    symbols.dispatcher = resolveClass(env, "io/github/leawind/luau/internal/jni/NativeHostCallbacks");
+    symbols.dispatcher = resolveClass(env, "io/github/leawind/luau4j/internal/jni/NativeHostCallbacks");
     if (symbols.dispatcher == nullptr)
     {
         if (env->ExceptionCheck())
@@ -4293,20 +4293,20 @@ const HostCallbackSymbols* hostCallbackSymbols(JNIEnv* env)
     }
 
     const JniMethod methods[] = {
-        {"interrupt", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;I)Z", &symbols.interrupt},
-        {"userthread", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JJ)V", &symbols.userthread},
-        {"debugBreak", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JI)V", &symbols.debugBreak},
-        {"debugStep", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JI)V", &symbols.debugStep},
-        {"debugInterrupt", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JJ)V", &symbols.debugInterrupt},
+        {"interrupt", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;I)Z", &symbols.interrupt},
+        {"userthread", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JJ)V", &symbols.userthread},
+        {"debugBreak", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JI)V", &symbols.debugBreak},
+        {"debugStep", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JI)V", &symbols.debugStep},
+        {"debugInterrupt", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JJ)V", &symbols.debugInterrupt},
         {"debugProtectedError",
-         "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JLio/github/leawind/luau/internal/jni/NativeErrorValue;)V",
+         "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JLio/github/leawind/luau4j/internal/jni/NativeErrorValue;)V",
          &symbols.debugProtectedError},
-        {"beforeResume", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.beforeResume},
-        {"afterResume", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;)V", &symbols.afterResume},
-        {"allocated", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JJJIII)V", &symbols.allocated},
-        {"freed", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;J)V", &symbols.freed},
-        {"atomId", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;[B)I", &symbols.atomId},
-        {"finalizerAttached", "(Lio/github/leawind/luau/v1/api/runtime/HostCallbacks;JJ)V", &symbols.finalizerAttached},
+        {"beforeResume", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;)V", &symbols.beforeResume},
+        {"afterResume", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;)V", &symbols.afterResume},
+        {"allocated", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JJJIII)V", &symbols.allocated},
+        {"freed", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;J)V", &symbols.freed},
+        {"atomId", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;[B)I", &symbols.atomId},
+        {"finalizerAttached", "(Lio/github/leawind/luau4j/v1/api/runtime/HostCallbacks;JJ)V", &symbols.finalizerAttached},
     };
     if (!resolveStaticMethods(env, symbols.dispatcher, methods))
     {
@@ -5652,17 +5652,17 @@ void debugCallHookImpl(JNIEnv* env, jlong handle, jlong threadId, jobject dispat
 
 extern "C"
 {
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_abiVersion(JNIEnv*, jclass)
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_abiVersion(JNIEnv*, jclass)
     {
         return LUAU_JNI_ABI_VERSION;
     }
 
-    JNIEXPORT jstring JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_luauVersion(JNIEnv* env, jclass)
+    JNIEXPORT jstring JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_luauVersion(JNIEnv* env, jclass)
     {
         return env->NewStringUTF(LUAU_UPSTREAM_VERSION);
     }
 
-    JNIEXPORT jstring JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_luauCommit(JNIEnv* env, jclass)
+    JNIEXPORT jstring JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_luauCommit(JNIEnv* env, jclass)
     {
         return env->NewStringUTF(LUAU_UPSTREAM_COMMIT);
     }
@@ -7434,7 +7434,7 @@ extern "C"
         return terminatePausedExecution(env, *instance, "Luau execution was terminated while paused");
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_compileWithOptions(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_compileWithOptions(
         JNIEnv* env,
         jclass bindingClass,
         jbyteArray chunkNameUtf8,
@@ -7484,7 +7484,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobjectArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_typecheckModules(
+    JNIEXPORT jobjectArray JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_typecheckModules(
         JNIEnv* env,
         jclass bindingClass,
         jbyteArray rootModuleNameUtf8,
@@ -7528,7 +7528,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_execute(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_execute(
         JNIEnv* env,
         jclass bindingClass,
         jbyteArray rootModuleNameUtf8,
@@ -7567,7 +7567,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jlong JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_createInstance(
+    JNIEXPORT jlong JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_createInstance(
         JNIEnv* env,
         jclass,
         jbyteArray rootModuleNameUtf8,
@@ -7625,7 +7625,7 @@ extern "C"
     }
 
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_executeInstance(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_executeInstance(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7646,7 +7646,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_initializeInstance(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_initializeInstance(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7667,7 +7667,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_call(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_call(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7690,7 +7690,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_callExport(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_callExport(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7715,7 +7715,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_bindExports(JNIEnv* env, jclass, jlong handle, jint index)
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_bindExports(JNIEnv* env, jclass, jlong handle, jint index)
     {
         using namespace leawind::luau;
         try
@@ -7735,7 +7735,7 @@ extern "C"
         return -1;
     }
 
-    JNIEXPORT jboolean JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_hasExports(JNIEnv* env, jclass, jlong handle)
+    JNIEXPORT jboolean JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_hasExports(JNIEnv* env, jclass, jlong handle)
     {
         using namespace leawind::luau;
         try
@@ -7755,7 +7755,7 @@ extern "C"
         return JNI_FALSE;
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_invokeReference(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_invokeReference(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7773,14 +7773,14 @@ extern "C"
         );
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_releaseReference(JNIEnv*, jclass, jlong handle, jlong referenceId)
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_releaseReference(JNIEnv*, jclass, jlong handle, jlong referenceId)
     {
         using namespace leawind::luau;
         releaseReferenceImpl(handle, referenceId);
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceGet(JNIEnv* env, jclass, jlong handle, jlong referenceId, jobject key)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_referenceGet(JNIEnv* env, jclass, jlong handle, jlong referenceId, jobject key)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -7792,7 +7792,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceSet(
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_referenceSet(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7819,7 +7819,7 @@ extern "C"
     }
 
     JNIEXPORT jint JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceLength(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_referenceLength(JNIEnv* env, jclass, jlong handle, jlong referenceId)
     {
         using namespace leawind::luau;
         try
@@ -7840,7 +7840,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_referenceEntries(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_referenceEntries(JNIEnv* env, jclass, jlong handle, jlong referenceId)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -7853,7 +7853,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_getGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_getGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -7866,7 +7866,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_setGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8, jobject value)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setGlobal(JNIEnv* env, jclass, jlong handle, jbyteArray nameUtf8, jobject value)
     {
         using namespace leawind::luau;
         try
@@ -7886,7 +7886,7 @@ extern "C"
     }
 
 
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setBreakpoint(
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setBreakpoint(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7913,18 +7913,18 @@ extern "C"
         return -1;
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_requestPauseInstance(JNIEnv* env, jclass, jlong handle)
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_requestPauseInstance(JNIEnv* env, jclass, jlong handle)
     {
         requestPauseInstanceImpl(env, handle);
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_requestTerminateInstance(JNIEnv* env, jclass, jlong handle)
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_requestTerminateInstance(JNIEnv* env, jclass, jlong handle)
     {
         requestTerminateInstanceImpl(env, handle);
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeInstance(JNIEnv* env, jclass, jlong handle, jobject hostContext, jint stepMode)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_resumeInstance(JNIEnv* env, jclass, jlong handle, jobject hostContext, jint stepMode)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -7936,7 +7936,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeInstanceError(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_resumeInstanceError(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7954,7 +7954,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeYieldedInstance(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_resumeYieldedInstance(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7972,7 +7972,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_resumeYieldedErrorInstance(
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_resumeYieldedErrorInstance(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -7990,7 +7990,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_terminatePausedInstance(JNIEnv* env, jclass, jlong handle)
+    JNIEXPORT jobject JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_terminatePausedInstance(JNIEnv* env, jclass, jlong handle)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -8002,14 +8002,14 @@ extern "C"
         );
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_closeInstance(JNIEnv*, jclass, jlong handle)
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_closeInstance(JNIEnv*, jclass, jlong handle)
     {
         using namespace leawind::luau;
         delete reinterpret_cast<NativeScriptInstance*>(static_cast<intptr_t>(handle));
     }
 
 
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_gc(JNIEnv* env, jclass, jlong handle, jint operation, jint data)
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_gc(JNIEnv* env, jclass, jlong handle, jint operation, jint data)
     {
         using namespace leawind::luau;
         try
@@ -8059,7 +8059,7 @@ extern "C"
         return constant;
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantNil(JNIEnv* env, jclass, jlong constantHandle)
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantNil(JNIEnv* env, jclass, jlong constantHandle)
     {
         lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
         if (constant != nullptr)
@@ -8067,7 +8067,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantBoolean(JNIEnv* env, jclass, jlong constantHandle, jboolean value)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantBoolean(JNIEnv* env, jclass, jlong constantHandle, jboolean value)
     {
         lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
         if (constant != nullptr)
@@ -8075,14 +8075,14 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantNumber(JNIEnv* env, jclass, jlong constantHandle, jdouble value)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantNumber(JNIEnv* env, jclass, jlong constantHandle, jdouble value)
     {
         lua_CompileConstant* constant = compileConstantPointer(env, constantHandle);
         if (constant != nullptr)
             luau_set_compile_constant_number(constant, value);
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantVector(
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantVector(
         JNIEnv* env,
         jclass,
         jlong constantHandle,
@@ -8097,7 +8097,7 @@ extern "C"
             luau_set_compile_constant_vector(constant, x, y, z, w);
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantVectord(
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantVectord(
         JNIEnv* env,
         jclass,
         jlong constantHandle,
@@ -8113,7 +8113,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_setCompileConstantString(JNIEnv* env, jclass, jlong constantHandle, jbyteArray valueBytes)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_setCompileConstantString(JNIEnv* env, jclass, jlong constantHandle, jbyteArray valueBytes)
     {
         using namespace leawind::luau;
 
@@ -8131,7 +8131,7 @@ extern "C"
         luau_set_compile_constant_string(constant, owned.data(), owned.size());
     }
 
-    JNIEXPORT jobjectArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugThreads(JNIEnv* env, jclass, jlong handle)
+    JNIEXPORT jobjectArray JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugThreads(JNIEnv* env, jclass, jlong handle)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobjectArray>(
@@ -8143,7 +8143,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugStackDepth(JNIEnv* env, jclass, jlong handle, jlong threadId)
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugStackDepth(JNIEnv* env, jclass, jlong handle, jlong threadId)
     {
         using namespace leawind::luau;
         try
@@ -8164,7 +8164,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugFrameInfo(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugFrameInfo(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -8177,7 +8177,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugLocal(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugLocal(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -8190,7 +8190,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugArgument(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugArgument(JNIEnv* env, jclass, jlong handle, jlong threadId, jint level, jint index)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -8202,7 +8202,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSetLocal(
+    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugSetLocal(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -8231,7 +8231,7 @@ extern "C"
     }
 
     JNIEXPORT jobject JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugUpvalue(JNIEnv* env, jclass, jlong handle, jlong functionHandle, jint index)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugUpvalue(JNIEnv* env, jclass, jlong handle, jlong functionHandle, jint index)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobject>(
@@ -8243,7 +8243,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSetUpvalue(
+    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugSetUpvalue(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -8270,7 +8270,7 @@ extern "C"
         return nullptr;
     }
 
-    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugTrace(JNIEnv* env, jclass, jlong handle, jlong threadId)
+    JNIEXPORT jbyteArray JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugTrace(JNIEnv* env, jclass, jlong handle, jlong threadId)
     {
         using namespace leawind::luau;
         return guardNativeCall<jbyteArray>(
@@ -8282,7 +8282,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT jint JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_debugBreakpoint(
+    JNIEXPORT jint JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugBreakpoint(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -8310,7 +8310,7 @@ extern "C"
     }
 
     JNIEXPORT jint JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugAtBreakpoint(JNIEnv* env, jclass, jlong handle, jlong threadId)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugAtBreakpoint(JNIEnv* env, jclass, jlong handle, jlong threadId)
     {
         using namespace leawind::luau;
         try
@@ -8331,7 +8331,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugSingleStep(JNIEnv* env, jclass, jlong handle, jlong threadId, jboolean enabled)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugSingleStep(JNIEnv* env, jclass, jlong handle, jlong threadId, jboolean enabled)
     {
         using namespace leawind::luau;
         try
@@ -8351,7 +8351,7 @@ extern "C"
     }
 
     JNIEXPORT void JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_debugCallHook(JNIEnv* env, jclass, jlong handle, jlong threadId, jobject dispatch)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_debugCallHook(JNIEnv* env, jclass, jlong handle, jlong threadId, jobject dispatch)
     {
         using namespace leawind::luau;
         try
@@ -8371,7 +8371,7 @@ extern "C"
     }
 
     JNIEXPORT jbyteArray JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferBytes(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_bufferBytes(JNIEnv* env, jclass, jlong handle, jlong referenceId)
     {
         using namespace leawind::luau;
         return guardNativeCall<jbyteArray>(
@@ -8383,7 +8383,7 @@ extern "C"
         );
     }
 
-    JNIEXPORT void JNICALL Java_io_github_leawind_luau_internal_jni_NativeBindings_bufferWrite(
+    JNIEXPORT void JNICALL Java_io_github_leawind_luau4j_internal_jni_NativeBindings_bufferWrite(
         JNIEnv* env,
         jclass,
         jlong handle,
@@ -8410,7 +8410,7 @@ extern "C"
     }
 
     JNIEXPORT jobjectArray JNICALL
-    Java_io_github_leawind_luau_internal_jni_NativeBindings_coverageReference(JNIEnv* env, jclass, jlong handle, jlong referenceId)
+    Java_io_github_leawind_luau4j_internal_jni_NativeBindings_coverageReference(JNIEnv* env, jclass, jlong handle, jlong referenceId)
     {
         using namespace leawind::luau;
         return guardNativeCall<jobjectArray>(
