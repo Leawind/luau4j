@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="160" alt="luau">
+<img src="docs/logo.svg" width="160" alt="Luau4J">
 
 </div>
 
-# Luau
+# Luau4J
 
 A sandboxed [Luau](https://luau.org/) runtime for the JVM.
 Every invocation runs under explicit resource limits.
@@ -20,7 +20,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.leawind:luau:<version>")
+    implementation("io.github.leawind:luau4j:<version>")
 }
 ```
 
@@ -32,7 +32,7 @@ repositories {
 }
 
 dependencies {
-    modImplementation("maven.modrinth:luau:<version>")
+    modImplementation("maven.modrinth:luau4j:<version>")
 }
 ```
 

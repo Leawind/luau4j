@@ -158,7 +158,7 @@ tasks.jar {
 /**
  * The loader-visible artifact: the library's universal JAR, which already carries every native
  * platform, with the loader metadata of this module on top of it. It is the plain archive of this
- * module, so a player finds it as `luau-<version>.jar`.
+ * module, so a player finds it as `luau4j-<version>.jar`.
  */
 val universalJar by tasks.registering(Jar::class) {
     group = "build"

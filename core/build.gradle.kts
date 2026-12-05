@@ -827,7 +827,7 @@ tasks.test {
 
 /** Manifest attributes the platform JAR and the universal JAR both carry. */
 val runtimeManifestAttributes = mapOf(
-    "Implementation-Title" to "luau",
+    "Implementation-Title" to artifactName,
     "Implementation-Version" to version,
     "Luau-Version" to luauVersion,
     "Luau-Commit" to luauCommit,
@@ -1250,7 +1250,7 @@ tasks.withType<PublishToMavenLocal>().configureEach {
 
 // A Minecraft mod consumes the packaged JAR, which carries the loader metadata beside the library.
 // A local build publishes it under the same coordinates with the "mod" classifier, so a mod
-// resolves `io.github.leawind:luau:<version>:mod@jar`. The release artifact is the library alone,
+// resolves `io.github.leawind:luau4j:<version>:mod@jar`. The release artifact is the library alone,
 // so the classifier exists only where the platform JARs do, never beside the universal JAR.
 if (!prebuiltNativesDirectory.isPresent) {
     // The packaged JAR belongs to the other module, which this one is evaluated before.

@@ -184,7 +184,7 @@ jobs:
             --title "${GITHUB_REF_NAME}" \
             --notes-file build/release/changelog.md \
             --prerelease="${prerelease}" \
-            "mod/build/libs/luau-${version}.jar"
+            "mod/build/libs/luau4j-${version}.jar"
 
   publish:
     name: Publish to Maven Central
