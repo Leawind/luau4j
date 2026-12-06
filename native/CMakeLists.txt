@@ -73,21 +73,21 @@ add_subdirectory(luau EXCLUDE_FROM_ALL)
 
 find_package(JNI REQUIRED)
 
-add_library(luau_jni SHARED
-    src/luau_jni.cpp
+add_library(luau4j_jni SHARED
+    src/luau4j_jni.cpp
 )
 
-target_include_directories(luau_jni PRIVATE
+target_include_directories(luau4j_jni PRIVATE
     ${JNI_INCLUDE_DIRS}
 )
 
-target_compile_definitions(luau_jni PRIVATE
+target_compile_definitions(luau4j_jni PRIVATE
     LUAU_UPSTREAM_VERSION="${LUAU_UPSTREAM_VERSION}"
     LUAU_UPSTREAM_COMMIT="${LUAU_UPSTREAM_COMMIT}"
     LUAU_JNI_ABI_VERSION=${LUAU_JNI_ABI_VERSION}
 )
 
-target_link_libraries(luau_jni PRIVATE
+target_link_libraries(luau4j_jni PRIVATE
     Luau.Analysis
     Luau.Compiler
     Luau.VM
@@ -97,12 +97,12 @@ target_link_libraries(luau_jni PRIVATE
 # defect into the "runtime error:" or "ERROR: AddressSanitizer" report, and -fno-sanitize-recover
 # makes the process fail instead of returning from the check.
 if(LUAU_SANITIZER_LINK_FLAGS)
-    target_compile_options(luau_jni PRIVATE ${LUAU_SANITIZER_FLAGS})
-    target_link_options(luau_jni PRIVATE ${LUAU_SANITIZER_LINK_FLAGS})
+    target_compile_options(luau4j_jni PRIVATE ${LUAU_SANITIZER_FLAGS})
+    target_link_options(luau4j_jni PRIVATE ${LUAU_SANITIZER_LINK_FLAGS})
 endif()
 
 # Upstream Luau is vendored code with its own warning policy, so its headers stay outside
-# the warning gate below and only src/luau_jni.cpp has to be warning free.
+# the warning gate below and only src/luau4j_jni.cpp has to be warning free.
 set(LUAU_VENDOR_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/luau/Analysis/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/luau/Ast/include"
@@ -115,25 +115,25 @@ set(LUAU_VENDOR_INCLUDE_DIRS
 
 if(MSVC)
     foreach(luau_include_dir IN LISTS LUAU_VENDOR_INCLUDE_DIRS)
-        target_compile_options(luau_jni PRIVATE "/external:I${luau_include_dir}")
+        target_compile_options(luau4j_jni PRIVATE "/external:I${luau_include_dir}")
     endforeach()
-    target_compile_options(luau_jni PRIVATE /W4 /WX /external:W0)
-    target_link_options(luau_jni PRIVATE /Brepro)
+    target_compile_options(luau4j_jni PRIVATE /W4 /WX /external:W0)
+    target_link_options(luau4j_jni PRIVATE /Brepro)
 else()
     foreach(luau_include_dir IN LISTS LUAU_VENDOR_INCLUDE_DIRS)
-        target_compile_options(luau_jni PRIVATE "SHELL:-isystem ${luau_include_dir}")
+        target_compile_options(luau4j_jni PRIVATE "SHELL:-isystem ${luau_include_dir}")
     endforeach()
-    target_compile_options(luau_jni PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter -Werror)
+    target_compile_options(luau4j_jni PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter -Werror)
 endif()
 
 if(APPLE)
     # Hidden visibility empties the export table down to the JNI entry points; -Wl,-x drops
     # the local symbols from the dylib as well.
-    target_link_options(luau_jni PRIVATE -Wl,-x)
+    target_link_options(luau4j_jni PRIVATE -Wl,-x)
 elseif(NOT MSVC)
     # The C++ runtime is linked statically so the library depends on the system C library
     # only: a dynamically linked libstdc++ would pin the player's distribution version.
-    target_link_options(luau_jni PRIVATE
+    target_link_options(luau4j_jni PRIVATE
         -static-libstdc++
         -static-libgcc
         -Wl,--exclude-libs,ALL
@@ -141,12 +141,12 @@ elseif(NOT MSVC)
     # A sanitizer report names the library and the offset of the fault, which only a symbol
     # table can turn into a location; the instrumented build keeps it.
     if(NOT LUAU_JNI_SANITIZE)
-        target_link_options(luau_jni PRIVATE -Wl,-s)
+        target_link_options(luau4j_jni PRIVATE -Wl,-s)
     endif()
 endif()
 
-set_target_properties(luau_jni PROPERTIES
-    OUTPUT_NAME "luau_jni"
+set_target_properties(luau4j_jni PROPERTIES
+    OUTPUT_NAME "luau4j_jni"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"

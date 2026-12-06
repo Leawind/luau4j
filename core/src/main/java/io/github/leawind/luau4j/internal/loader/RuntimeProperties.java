@@ -5,14 +5,15 @@ import java.io.InputStream;
 import java.util.Properties;
 
 /**
- * What the packaging recorded about this build, read from {@code META-INF/luau/runtime.properties}.
+ * What the packaging recorded about this build, read from {@code
+ * META-INF/luau4j/runtime.properties}.
  *
  * <p>The project version travels with the Java artifact instead of being compiled into the native
  * library, so nothing has to be rebuilt when it changes. The upstream Luau version, its commit and
  * the JNI ABI version stay in the library, where they describe the binary that was actually built.
  */
 public final class RuntimeProperties {
-  private static final String RESOURCE = "META-INF/luau/runtime.properties";
+  private static final String RESOURCE = "META-INF/luau4j/runtime.properties";
   private static Properties properties;
 
   private RuntimeProperties() {}

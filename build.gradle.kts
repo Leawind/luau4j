@@ -13,7 +13,7 @@ plugins {
  */
 val releaseMetadata = layout.buildDirectory.dir("release")
 
-val artifactVersion = providers.gradleProperty("luau.artifactVersion").get()
+val artifactVersion = providers.gradleProperty("luau4j.artifactVersion").get()
 
 /** Semantic version, with an optional prerelease and build part: `1.2.3`, `1.2.3-rc.1`, `1.2.3+5`. */
 val semanticVersion = Regex("""^(0|[1-9][0-9]*)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$""")
@@ -29,7 +29,7 @@ val writeReleaseMetadata by tasks.registering {
 
     doLast {
         val match = checkNotNull(semanticVersion.matchEntire(artifactVersion)) {
-            "luau.artifactVersion is not a semantic version: $artifactVersion"
+            "luau4j.artifactVersion is not a semantic version: $artifactVersion"
         }
         val (major, _, _, prerelease) = match.destructured
 
@@ -65,7 +65,7 @@ fun changelogEntry(changelog: String, version: String): String {
     val headings = heading.findAll(changelog).toList()
     val start = headings.indexOfFirst { it.groupValues[1] == version }
     check(start >= 0) {
-        "CHANGELOG.md has no section for version $version, which luau.artifactVersion names. " +
+        "CHANGELOG.md has no section for version $version, which luau4j.artifactVersion names. " +
             "Add a '## $version' section that describes what changed for users."
     }
     val bodyStart = headings[start].range.last + 1

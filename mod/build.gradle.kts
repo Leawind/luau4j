@@ -11,8 +11,8 @@ plugins {
 
 // The mod is the library's packaging and is released from the same tag, so it takes the
 // library's coordinates rather than keeping its own.
-group = providers.gradleProperty("luau.group").get()
-version = providers.gradleProperty("luau.artifactVersion").get()
+group = providers.gradleProperty("luau4j.group").get()
+version = providers.gradleProperty("luau4j.artifactVersion").get()
 
 val modId = providers.gradleProperty("mod.id").get()
 val modName = providers.gradleProperty("mod.name").get()
@@ -27,7 +27,7 @@ val minecraftVersion = providers.gradleProperty("mod.minecraftVersion").get()
 val packFormat = providers.gradleProperty("mod.packFormat").get()
 val luauVersion = providers.gradleProperty("luau.version").get()
 val luauCommit = providers.gradleProperty("luau.commit").get()
-val jniAbiVersion = providers.gradleProperty("luau.jniAbiVersion").get()
+val jniAbiVersion = providers.gradleProperty("luau4j.jniAbiVersion").get()
 
 // The mod and the library share the archive name: the repository they come from tells them apart,
 // Maven Central for the library and Modrinth for the mod, and a file dropped into `mods` should be

@@ -15,7 +15,7 @@ import java.util.Properties;
 
 public final class NativeLibraryLoader {
   public static final String OVERRIDE_PATH_PROPERTY = "io.github.leawind.luau4j.native.path";
-  private static final String MANIFEST_RESOURCE = "META-INF/luau/natives/manifest.properties";
+  private static final String MANIFEST_RESOURCE = "META-INF/luau4j/natives/manifest.properties";
   private static boolean loaded;
 
   private NativeLibraryLoader() {}
@@ -58,7 +58,7 @@ public final class NativeLibraryLoader {
               + fileName);
     }
 
-    String resourceName = "META-INF/luau/natives/" + platform.id() + "/" + fileName;
+    String resourceName = "META-INF/luau4j/natives/" + platform.id() + "/" + fileName;
     byte[] libraryBytes = readResource(resourceName);
     if (libraryBytes.length != expectedSize) {
       throw new LinkageError(
@@ -77,7 +77,8 @@ public final class NativeLibraryLoader {
     String runtimeVersion =
         requiredProperty(manifest, "runtimeVersion").replaceAll("[^A-Za-z0-9._-]", "_");
     Path extractionDirectory =
-        Path.of(System.getProperty("java.io.tmpdir"), "leawind-luau4j", runtimeVersion, actualSha256);
+        Path.of(
+            System.getProperty("java.io.tmpdir"), "leawind-luau4j", runtimeVersion, actualSha256);
     Path extractedLibrary = extractionDirectory.resolve(fileName);
     Path lockFile = extractionDirectory.resolve(fileName + ".lock");
 

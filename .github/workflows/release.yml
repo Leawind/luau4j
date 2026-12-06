@@ -85,7 +85,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The glibc of the build environment becomes the floor of the released library, so the
     # Linux natives are built in the manylinux 2.28 image. verifyUniversalJar rejects a
-    # release whose libraries require a newer glibc than luau.glibcFloor.
+    # release whose libraries require a newer glibc than luau4j.glibcFloor.
     container: ${{ matrix.image }}
 
     steps:
@@ -155,7 +155,7 @@ jobs:
       - name: Verify the tag
         if: github.event_name == 'push'
         shell: bash
-        run: test "${GITHUB_REF_NAME}" = "v$(sed -n 's/^luau.artifactVersion=//p' gradle.properties)"
+        run: test "${GITHUB_REF_NAME}" = "v$(sed -n 's/^luau4j.artifactVersion=//p' gradle.properties)"
 
       - name: Read the release metadata
         run: ./gradlew --quiet writeReleaseMetadata
@@ -211,7 +211,7 @@ jobs:
 
       - name: Verify the tag
         shell: bash
-        run: test "${GITHUB_REF_NAME}" = "v$(sed -n 's/^luau.artifactVersion=//p' gradle.properties)"
+        run: test "${GITHUB_REF_NAME}" = "v$(sed -n 's/^luau4j.artifactVersion=//p' gradle.properties)"
 
       - name: Publish to Maven Central
         env:

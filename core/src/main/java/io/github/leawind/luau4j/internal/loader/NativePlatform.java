@@ -59,9 +59,9 @@ public record NativePlatform(String id, String libraryFileName) {
 
   private static String libraryFileName(String os) {
     return switch (os) {
-      case WINDOWS -> "luau_jni.dll";
-      case MACOS -> "libluau_jni.dylib";
-      default -> "libluau_jni.so";
+      case WINDOWS -> "luau4j_jni.dll";
+      case MACOS -> "libluau4j_jni.dylib";
+      default -> "libluau4j_jni.so";
     };
   }
 }

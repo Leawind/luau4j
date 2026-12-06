@@ -13,7 +13,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.Test;
 
 class NativePlatformTest {
-  private static final String PLATFORM_MANIFEST = "META-INF/luau/platforms.properties";
+  private static final String PLATFORM_MANIFEST = "META-INF/luau4j/platforms.properties";
 
   @Test
   void detectsASupportedPlatform() throws IOException {
@@ -26,9 +26,9 @@ class NativePlatformTest {
     String os = platform.id().substring(0, platform.id().indexOf('-'));
     assertEquals(
         switch (os) {
-          case "windows" -> "luau_jni.dll";
-          case "macos" -> "libluau_jni.dylib";
-          default -> "libluau_jni.so";
+          case "windows" -> "luau4j_jni.dll";
+          case "macos" -> "libluau4j_jni.dylib";
+          default -> "libluau4j_jni.so";
         },
         platform.libraryFileName());
   }

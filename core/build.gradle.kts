@@ -19,8 +19,8 @@ plugins {
     id("com.diffplug.spotless")
 }
 
-group = providers.gradleProperty("luau.group").get()
-version = providers.gradleProperty("luau.artifactVersion").get()
+group = providers.gradleProperty("luau4j.group").get()
+version = providers.gradleProperty("luau4j.artifactVersion").get()
 
 /**
  * Name of the published library. The archive name and the Maven artifact id both come from here,
@@ -30,8 +30,8 @@ val artifactName = rootProject.name
 
 val luauVersion = providers.gradleProperty("luau.version").get()
 val luauCommit = providers.gradleProperty("luau.commit").get()
-val jniAbiVersion = providers.gradleProperty("luau.jniAbiVersion").get()
-val glibcFloor = providers.gradleProperty("luau.glibcFloor").get()
+val jniAbiVersion = providers.gradleProperty("luau4j.jniAbiVersion").get()
+val glibcFloor = providers.gradleProperty("luau4j.glibcFloor").get()
 
 /**
  * Sanitizer group the native library is built with, for example `undefined` or `address`. Empty
@@ -50,13 +50,13 @@ val nativeSanitizers = providers.gradleProperty("nativeSanitizers").getOrElse(""
  */
 val nativeSanitizerRuntime = providers.gradleProperty("nativeSanitizerRuntime").getOrElse("")
 
-/** Platforms a release ships, read from `luau.releasePlatforms` so both modules share one list. */
-val releasePlatforms = providers.gradleProperty("luau.releasePlatforms").get()
+/** Platforms a release ships, read from `luau4j.releasePlatforms` so both modules share one list. */
+val releasePlatforms = providers.gradleProperty("luau4j.releasePlatforms").get()
     .split(',')
     .map { it.trim() }
     .filter { it.isNotEmpty() }
 require(releasePlatforms.isNotEmpty()) {
-    "luau.releasePlatforms in gradle.properties is empty, so there would be no platform to test."
+    "luau4j.releasePlatforms in gradle.properties is empty, so there would be no platform to test."
 }
 
 // The mod module shares the repository root, so the vendored Luau tree stays where the submodule
@@ -136,9 +136,9 @@ fun normalizedArch(): String {
 }
 
 fun nativeLibraryName(os: String): String = when (os) {
-    "windows" -> "luau_jni.dll"
-    "macos" -> "libluau_jni.dylib"
-    else -> "libluau_jni.so"
+    "windows" -> "luau4j_jni.dll"
+    "macos" -> "libluau4j_jni.dylib"
+    else -> "libluau4j_jni.so"
 }
 
 fun sha256(file: File): String {
@@ -353,7 +353,7 @@ val buildNative by tasks.registering(Exec::class) {
     commandLine(
         "cmake",
         "--build", nativeBuildDirectory.get().asFile.absolutePath,
-        "--target", "luau_jni",
+        "--target", "luau4j_jni",
         "--config", "Release",
         "--parallel",
     )
@@ -422,7 +422,7 @@ val stageNativeResources by tasks.registering(Sync::class) {
 
     into(generatedNativeResources)
     from(nativeLibrary) {
-        into("META-INF/luau/natives/$hostPlatform")
+        into("META-INF/luau4j/natives/$hostPlatform")
     }
 
     doLast {
@@ -430,7 +430,7 @@ val stageNativeResources by tasks.registering(Sync::class) {
         check(nativeFile.isFile) { "Native library was not produced: $nativeFile" }
 
         val manifest = generatedNativeResources.get()
-            .file("META-INF/luau/natives/manifest.properties")
+            .file("META-INF/luau4j/natives/manifest.properties")
             .asFile
         manifest.parentFile.mkdirs()
         manifest.writeText(
@@ -457,7 +457,7 @@ tasks.processResources {
     )
     inputs.properties(properties)
 
-    filesMatching(listOf("META-INF/luau/runtime.properties")) {
+    filesMatching(listOf("META-INF/luau4j/runtime.properties")) {
         expand(properties)
     }
 
@@ -474,7 +474,7 @@ tasks.processResources {
 
 val validateJniAbiVersion by tasks.registering {
     group = "verification"
-    description = "Verifies that NativeBindings.EXPECTED_ABI_VERSION matches luau.jniAbiVersion."
+    description = "Verifies that NativeBindings.EXPECTED_ABI_VERSION matches luau4j.jniAbiVersion."
 
     val bindingsSource = layout.projectDirectory.file(
         "src/main/java/io/github/leawind/luau4j/internal/jni/NativeBindings.java",
@@ -493,7 +493,7 @@ val validateJniAbiVersion by tasks.registering {
                     "The guard parses that declaration; keep it a plain integer constant.",
             )
         check(declared == jniAbiVersion) {
-            "NativeBindings.EXPECTED_ABI_VERSION is $declared but luau.jniAbiVersion is " +
+            "NativeBindings.EXPECTED_ABI_VERSION is $declared but luau4j.jniAbiVersion is " +
                 "$jniAbiVersion. The loader rejects a native library built for a different ABI " +
                 "version, so update NativeBindings and gradle.properties together."
         }
@@ -584,7 +584,7 @@ val writeNativeFingerprint by tasks.registering {
         }
         feed("luau.commit", luauCommit)
         feed("luau.version", luauVersion)
-        feed("luau.jniAbiVersion", jniAbiVersion)
+        feed("luau4j.jniAbiVersion", jniAbiVersion)
         feed("core/build.gradle.kts", layout.projectDirectory.file("build.gradle.kts").asFile.readBytes())
 
         val output = nativeFingerprintFile.get().asFile
@@ -602,7 +602,7 @@ val writeNativeFingerprint by tasks.registering {
 
 /**
  * `native/.clang-format` is a byte-for-byte copy of `native/luau/.clang-format`, the upstream Luau
- * style. It must stay identical rather than merely similar: `luau_jni.cpp` is compiled next to the
+ * style. It must stay identical rather than merely similar: `luau4j_jni.cpp` is compiled next to the
  * vendored Luau sources and should read as one code base. The file itself cannot carry a comment
  * saying so, because any comment would break this comparison; this is where the provenance lives.
  * When upstream changes its style, re-copy the file and say why in the commit.
@@ -781,7 +781,7 @@ val generatePlatformManifest by tasks.registering {
 
     doLast {
         val manifest = generatedPlatformResources.get()
-            .file("META-INF/luau/platforms.properties")
+            .file("META-INF/luau4j/platforms.properties")
             .asFile
         manifest.parentFile.mkdirs()
         manifest.writeText("platforms=${releasePlatforms.joinToString(",")}\n")
@@ -936,7 +936,7 @@ val stageUniversalNativeResources by tasks.registering {
             val source = platformDir.resolve(libraryName)
             check(source.isFile) { "Missing native library for $platform: $source" }
 
-            val target = outputRoot.resolve("META-INF/luau/natives/$platform/$libraryName")
+            val target = outputRoot.resolve("META-INF/luau4j/natives/$platform/$libraryName")
             target.parentFile.mkdirs()
             Files.copy(source.toPath(), target.toPath())
 
@@ -949,7 +949,7 @@ val stageUniversalNativeResources by tasks.registering {
         manifestLines += "luauCommit=$luauCommit"
         manifestLines += "runtimeVersion=$version"
 
-        val manifest = outputRoot.resolve("META-INF/luau/natives/manifest.properties")
+        val manifest = outputRoot.resolve("META-INF/luau4j/natives/manifest.properties")
         manifest.parentFile.mkdirs()
         manifest.writeText(manifestLines.joinToString("\n", postfix = "\n"))
     }
@@ -966,7 +966,7 @@ val universalJar by tasks.registering(Jar::class) {
     // The classes and runtime resources of this module, but not the host native the platform JAR
     // carries: the staged resources below provide every platform instead.
     from(sourceSets.main.get().output) {
-        exclude("META-INF/luau/natives/**")
+        exclude("META-INF/luau4j/natives/**")
     }
     from(universalNativeResources)
 
@@ -1072,7 +1072,7 @@ val verifyUniversalJar by tasks.registering {
     doLast {
         ZipFile(archive.get().asFile).use { jar ->
             val manifestEntry = checkNotNull(
-                jar.getEntry("META-INF/luau/natives/manifest.properties"),
+                jar.getEntry("META-INF/luau4j/natives/manifest.properties"),
             ) { "Universal JAR is missing the native manifest" }
             val nativeManifest = Properties().apply {
                 jar.getInputStream(manifestEntry).use(::load)
@@ -1089,7 +1089,7 @@ val verifyUniversalJar by tasks.registering {
             for (platform in releasePlatforms) {
                 val fileName = checkNotNull(nativeManifest.getProperty("$platform.filename"))
                 val entry = checkNotNull(
-                    jar.getEntry("META-INF/luau/natives/$platform/$fileName"),
+                    jar.getEntry("META-INF/luau4j/natives/$platform/$fileName"),
                 ) { "Universal JAR is missing its $platform native library" }
                 check(nativeManifest.getProperty("$platform.size") == entry.size.toString()) {
                     "Native size mismatch for $platform"
@@ -1118,7 +1118,7 @@ val verifyUniversalJar by tasks.registering {
             }
 
             for (entry in listOf(
-                "META-INF/luau/runtime.properties",
+                "META-INF/luau4j/runtime.properties",
                 "META-INF/LICENSE",
                 "META-INF/licenses/luau/LICENSE.txt",
                 "META-INF/licenses/luau/lua_LICENSE.txt",
@@ -1192,31 +1192,31 @@ mavenPublishing {
         ),
     )
     pom {
-        name.set(providers.gradleProperty("luau.name").get())
+        name.set(providers.gradleProperty("luau4j.name").get())
         description.set(
-            providers.gradleProperty("luau.description").get(),
+            providers.gradleProperty("luau4j.description").get(),
         )
-        url.set(providers.gradleProperty("luau.homepage").get())
+        url.set(providers.gradleProperty("luau4j.homepage").get())
         licenses {
             license {
-                name.set(providers.gradleProperty("luau.license").get())
+                name.set(providers.gradleProperty("luau4j.license").get())
                 url.set("https://opensource.org/licenses/MIT")
             }
         }
         developers {
             developer {
-                id.set(providers.gradleProperty("luau.author").get())
-                name.set(providers.gradleProperty("luau.author").get())
+                id.set(providers.gradleProperty("luau4j.author").get())
+                name.set(providers.gradleProperty("luau4j.author").get())
             }
         }
         scm {
-            connection.set("scm:git:${providers.gradleProperty("luau.sources").get()}.git")
-            developerConnection.set("scm:git:${providers.gradleProperty("luau.sources").get()}.git")
-            url.set(providers.gradleProperty("luau.sources").get())
+            connection.set("scm:git:${providers.gradleProperty("luau4j.sources").get()}.git")
+            developerConnection.set("scm:git:${providers.gradleProperty("luau4j.sources").get()}.git")
+            url.set(providers.gradleProperty("luau4j.sources").get())
         }
         issueManagement {
             system.set("GitHub")
-            url.set(providers.gradleProperty("luau.issues").get())
+            url.set(providers.gradleProperty("luau4j.issues").get())
         }
     }
 }

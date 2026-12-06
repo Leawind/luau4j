@@ -42,7 +42,7 @@ class LuauRuntimeTest {
   /** Reads what the packaging recorded about the build, so expectations come from the artifact. */
   private static String packagedProperty(String key) {
     try (InputStream stream =
-        LuauRuntimeTest.class.getResourceAsStream("/META-INF/luau/runtime.properties")) {
+        LuauRuntimeTest.class.getResourceAsStream("/META-INF/luau4j/runtime.properties")) {
       assertNotNull(stream, "runtime.properties must be on the test classpath");
       Properties properties = new Properties();
       properties.load(stream);
