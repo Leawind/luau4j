@@ -77,7 +77,7 @@ public final class NativeLibraryLoader {
     String runtimeVersion =
         requiredProperty(manifest, "runtimeVersion").replaceAll("[^A-Za-z0-9._-]", "_");
     Path extractionDirectory =
-        Path.of(System.getProperty("java.io.tmpdir"), "leawind-luau", runtimeVersion, actualSha256);
+        Path.of(System.getProperty("java.io.tmpdir"), "leawind-luau4j", runtimeVersion, actualSha256);
     Path extractedLibrary = extractionDirectory.resolve(fileName);
     Path lockFile = extractionDirectory.resolve(fileName + ".lock");
 
