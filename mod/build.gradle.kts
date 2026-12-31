@@ -6,7 +6,7 @@ import org.gradle.api.file.DuplicatesStrategy
 plugins {
     `java-library`
     id("com.modrinth.minotaur") version "2.10.0"
-    id("net.darkhax.curseforgegradle") version "1.3.33"
+    id("net.darkhax.curseforgegradle") version "1.3.37"
 }
 
 // The mod is the library's packaging and is released from the same tag, so it takes the
